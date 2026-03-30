@@ -70,5 +70,15 @@ class ImportProductsResponse(BaseModel):
     failed_rows: list[str]
 
 
+class ImportPreviewResponse(BaseModel):
+    headers: list[str]
+    sample_rows: list[dict]
+    suggested_mapping: dict[str, str]
+
+
+class ImportCommitRequest(BaseModel):
+    mapping: dict[str, str]
+
+
 class UploadImageResponse(BaseModel):
     file_url: str

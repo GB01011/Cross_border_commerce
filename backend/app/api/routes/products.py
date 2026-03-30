@@ -8,7 +8,7 @@ from io import StringIO
 from pathlib import Path
 
 import pandas as pd
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
@@ -17,6 +17,8 @@ from app.core.security import get_current_user
 from app.db.session import get_db
 from app.models.product import Product
 from app.schemas.product import (
+    ImportCommitRequest,
+    ImportPreviewResponse,
     ImportProductsResponse,
     ProductCreate,
     ProductListResponse,
@@ -36,7 +38,7 @@ STATUS_MAP = {
 }
 
 
-def _parse_row(raw: dict) -> ProductCreate:
+def _parse_row(raw: dict, mapping: dict[str, str] | None = None) -> ProductCreate:
     normalized: dict = {}
     field_aliases = {
         "sku_code": ["sku_code", "sku", "SKU", "商品SKU"],
@@ -51,11 +53,16 @@ def _parse_row(raw: dict) -> ProductCreate:
         "image_urls": ["image_urls", "图片列表"],
     }
 
-    for target, aliases in field_aliases.items():
-        for alias in aliases:
-            if alias in raw and raw[alias] not in (None, ""):
-                normalized[target] = raw[alias]
-                break
+    if mapping:
+        for target, source in mapping.items():
+            if source in raw and raw[source] not in (None, ""):
+                normalized[target] = raw[source]
+    else:
+        for target, aliases in field_aliases.items():
+            for alias in aliases:
+                if alias in raw and raw[alias] not in (None, ""):
+                    normalized[target] = raw[alias]
+                    break
 
     if "status" in normalized:
         status_value = str(normalized["status"]).strip().lower()
@@ -70,10 +77,35 @@ def _parse_row(raw: dict) -> ProductCreate:
     return ProductCreate(**normalized)
 
 
+def _suggest_mapping(headers: list[str]) -> dict[str, str]:
+    aliases = {
+        "sku_code": ["sku_code", "sku", "SKU", "商品SKU"],
+        "title_zh": ["title_zh", "title", "标题", "商品标题"],
+        "title_en": ["title_en", "英文标题"],
+        "price": ["price", "价格"],
+        "currency": ["currency", "币种"],
+        "stock": ["stock", "库存"],
+        "status": ["status", "状态"],
+        "main_image_url": ["main_image_url", "main_image", "主图", "主图链接"],
+        "description": ["description", "描述"],
+        "image_urls": ["image_urls", "图片列表"],
+    }
+    mapping: dict[str, str] = {}
+    for target, options in aliases.items():
+        for opt in options:
+            if opt in headers:
+                mapping[target] = opt
+                break
+    return mapping
+
+
 def _load_rows_from_file(file_name: str, file_bytes: bytes) -> list[dict]:
     suffix = Path(file_name).suffix.lower()
     if suffix in {".csv", ".txt"}:
-        text = file_bytes.decode("utf-8-sig")
+        try:
+            text = file_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = file_bytes.decode("gb18030")
         reader = csv.DictReader(StringIO(text))
         return [dict(row) for row in reader]
 
@@ -236,6 +268,52 @@ async def import_products(
             payload = _parse_row(row)
             entity = _to_entity(payload)
             db.add(entity)
+            created_count += 1
+        except Exception as exc:
+            failed_rows.append(f"第{idx}行失败: {exc}")
+
+    db.commit()
+    return ImportProductsResponse(created_count=created_count, failed_rows=failed_rows)
+
+
+@router.post("/import/preview", response_model=ImportPreviewResponse)
+async def preview_import_products(
+    file: UploadFile = File(...),
+    _: str = Depends(get_current_user),
+) -> ImportPreviewResponse:
+    content = await file.read()
+    rows = _load_rows_from_file(file.filename or "", content)
+    if not rows:
+        raise HTTPException(status_code=400, detail="文件中没有可导入数据")
+
+    headers = list(rows[0].keys())
+    sample = rows[: min(20, len(rows))]
+    mapping = _suggest_mapping(headers)
+    return ImportPreviewResponse(headers=headers, sample_rows=sample, suggested_mapping=mapping)
+
+
+@router.post("/import/commit", response_model=ImportProductsResponse)
+async def commit_import_products(
+    file: UploadFile = File(...),
+    mapping_json: str = Form(...),
+    db: Session = Depends(get_db),
+    _: str = Depends(get_current_user),
+) -> ImportProductsResponse:
+    try:
+        mapping_payload = ImportCommitRequest.model_validate({"mapping": json.loads(mapping_json)})
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"mapping_json 无效: {exc}") from exc
+
+    content = await file.read()
+    rows = _load_rows_from_file(file.filename or "", content)
+
+    created_count = 0
+    failed_rows: list[str] = []
+
+    for idx, row in enumerate(rows, start=1):
+        try:
+            payload = _parse_row(row, mapping=mapping_payload.mapping)
+            db.add(_to_entity(payload))
             created_count += 1
         except Exception as exc:
             failed_rows.append(f"第{idx}行失败: {exc}")

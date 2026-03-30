@@ -28,6 +28,7 @@
             v-if="row.main_image_url"
             :src="row.main_image_url"
             :preview-src-list="row.image_urls?.length ? row.image_urls : [row.main_image_url]"
+            :preview-teleported="true"
             style="width: 48px; height: 48px; border-radius: 6px"
             fit="cover"
           />
@@ -126,6 +127,7 @@
           v-if="form.main_image_url"
           :src="form.main_image_url"
           :preview-src-list="form.image_urls?.length ? form.image_urls : [form.main_image_url]"
+          :preview-teleported="true"
           style="width: 60px; height: 60px; margin-left: 12px"
           fit="cover"
         />
@@ -142,7 +144,7 @@
     </template>
     </el-dialog>
 
-    <el-dialog v-model="importDialogVisible" title="批量导入商品" width="520px">
+    <el-dialog v-model="importDialogVisible" title="批量导入商品" width="760px">
     <el-alert type="info" show-icon :closable="false" style="margin-bottom: 12px">
       支持 csv/xlsx/xls/json，字段可使用 sku_code、title_zh、price、currency、stock、status 等。
     </el-alert>
@@ -150,9 +152,25 @@
       <el-button>选择导入文件</el-button>
     </el-upload>
 
+    <div v-if="importPreview.headers.length" style="margin-top: 14px">
+      <el-divider content-position="left">字段映射</el-divider>
+      <el-row :gutter="12">
+        <el-col v-for="field in requiredImportFields" :key="field" :span="8" style="margin-bottom: 10px">
+          <el-select v-model="importMapping[field]" style="width: 100%" :placeholder="`映射到 ${field}`" clearable>
+            <el-option v-for="header in importPreview.headers" :key="header" :label="header" :value="header" />
+          </el-select>
+        </el-col>
+      </el-row>
+
+      <el-divider content-position="left">预览前 5 行</el-divider>
+      <el-table :data="importPreview.sample_rows.slice(0, 5)" border size="small" max-height="220">
+        <el-table-column v-for="header in importPreview.headers" :key="header" :prop="header" :label="header" min-width="120" />
+      </el-table>
+    </div>
+
     <template #footer>
       <el-button @click="importDialogVisible = false">取消</el-button>
-      <el-button type="primary" :disabled="!importFile" :loading="importing" @click="submitImport">开始导入</el-button>
+      <el-button type="primary" :disabled="!importFile" :loading="importing" @click="submitImport">确认导入</el-button>
     </template>
     </el-dialog>
   </div>
@@ -164,9 +182,11 @@ import { ElMessage, ElMessageBox, type UploadRequestOptions } from 'element-plus
 
 import {
   createProduct,
+  commitImportProducts,
   deleteProduct,
   getProducts,
-  importProducts,
+  previewImportProducts,
+  type ImportPreviewResponse,
   type ProductItem,
   type ProductPayload,
   type ProductStatus,
@@ -208,6 +228,23 @@ const form = reactive<ProductPayload>({
 
 const importDialogVisible = ref(false)
 const importFile = ref<File | null>(null)
+const importPreview = reactive<ImportPreviewResponse>({
+  headers: [],
+  sample_rows: [],
+  suggested_mapping: {},
+})
+const requiredImportFields = ['sku_code', 'title_zh', 'price', 'currency', 'stock', 'status']
+const importMapping = reactive<Record<string, string>>({
+  sku_code: '',
+  title_zh: '',
+  price: '',
+  currency: '',
+  stock: '',
+  status: '',
+  title_en: '',
+  main_image_url: '',
+  description: '',
+})
 
 function statusText(status: ProductStatus) {
   if (status === 'active') return '在售'
@@ -309,11 +346,30 @@ async function removeItem(id: number) {
 
 function openImportDialog() {
   importFile.value = null
+  importPreview.headers = []
+  importPreview.sample_rows = []
+  importPreview.suggested_mapping = {}
+  Object.keys(importMapping).forEach((key) => {
+    importMapping[key] = ''
+  })
   importDialogVisible.value = true
 }
 
-function onImportFileChange(uploadFile: any) {
+async function onImportFileChange(uploadFile: any) {
   importFile.value = uploadFile.raw || null
+  if (!importFile.value) return
+  try {
+    const { data } = await previewImportProducts(importFile.value)
+    importPreview.headers = data.headers
+    importPreview.sample_rows = data.sample_rows
+    importPreview.suggested_mapping = data.suggested_mapping
+    Object.keys(importMapping).forEach((key) => {
+      importMapping[key] = data.suggested_mapping[key] || ''
+    })
+    ElMessage.success('导入预览已生成，请确认映射')
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.detail || '预览失败')
+  }
 }
 
 async function submitImport() {
@@ -324,7 +380,20 @@ async function submitImport() {
 
   importing.value = true
   try {
-    const { data } = await importProducts(importFile.value)
+    for (const key of ['sku_code', 'title_zh', 'price', 'currency', 'stock']) {
+      if (!importMapping[key]) {
+        ElMessage.warning(`请先完成必填映射: ${key}`)
+        importing.value = false
+        return
+      }
+    }
+
+    const payload: Record<string, string> = {}
+    Object.keys(importMapping).forEach((key) => {
+      if (importMapping[key]) payload[key] = importMapping[key]
+    })
+
+    const { data } = await commitImportProducts(importFile.value, payload)
     ElMessage.success(`导入完成，成功 ${data.created_count} 条`)
     if (data.failed_rows?.length) {
       ElMessage.warning(`有 ${data.failed_rows.length} 条导入失败，请检查字段格式`)

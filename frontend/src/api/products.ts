@@ -44,6 +44,12 @@ export interface ImportResponse {
   failed_rows: string[]
 }
 
+export interface ImportPreviewResponse {
+  headers: string[]
+  sample_rows: Record<string, any>[]
+  suggested_mapping: Record<string, string>
+}
+
 export function getProducts(params: { page: number; size: number; search?: string; status: ProductStatusFilter }) {
   return http.get<ProductListResponse>('/products', { params })
 }
@@ -72,6 +78,23 @@ export function importProducts(file: File) {
   const formData = new FormData()
   formData.append('file', file)
   return http.post<ImportResponse>('/products/import', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+}
+
+export function previewImportProducts(file: File) {
+  const formData = new FormData()
+  formData.append('file', file)
+  return http.post<ImportPreviewResponse>('/products/import/preview', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+}
+
+export function commitImportProducts(file: File, mapping: Record<string, string>) {
+  const formData = new FormData()
+  formData.append('file', file)
+  formData.append('mapping_json', JSON.stringify(mapping))
+  return http.post<ImportResponse>('/products/import/commit', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
   })
 }

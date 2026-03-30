@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import AdminLayout from '../layouts/AdminLayout.vue'
 import AgentView from '../views/AgentView.vue'
 import CompetitorView from '../views/CompetitorView.vue'
+import DatabaseView from '../views/DatabaseView.vue'
 import DashboardView from '../views/DashboardView.vue'
 import LoginView from '../views/LoginView.vue'
 import ProductView from '../views/ProductView.vue'
@@ -34,6 +35,11 @@ const router = createRouter({
           path: 'intelligence',
           name: 'intelligence',
           component: CompetitorView,
+        },
+        {
+          path: 'database/:section?',
+          name: 'database',
+          component: DatabaseView,
         },
         {
           path: 'agent',

@@ -1,0 +1,3 @@
+sku_code,title_zh,title_en,price,currency,stock,status,description
+SKU-1001,蓝牙耳机,Wireless Earbuds,129.99,CNY,120,active,入门款蓝牙耳机
+SKU-1002,USB扩展坞,USB-C Hub,39.90,USD,66,inactive,多接口扩展坞
