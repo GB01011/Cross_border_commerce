@@ -5,6 +5,7 @@ import AgentView from '../views/AgentView.vue'
 import CompetitorView from '../views/CompetitorView.vue'
 import DatabaseView from '../views/DatabaseView.vue'
 import DashboardView from '../views/DashboardView.vue'
+import KnowledgeQaView from '../views/KnowledgeQaView.vue'
 import LoginView from '../views/LoginView.vue'
 import ProductView from '../views/ProductView.vue'
 import SettingsView from '../views/SettingsView.vue'
@@ -35,6 +36,11 @@ const router = createRouter({
           path: 'intelligence',
           name: 'intelligence',
           component: CompetitorView,
+        },
+        {
+          path: 'knowledge',
+          name: 'knowledge',
+          component: KnowledgeQaView,
         },
         {
           path: 'database/:section?',

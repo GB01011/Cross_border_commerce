@@ -42,6 +42,7 @@ export interface ProductPayload {
 export interface ImportResponse {
   created_count: number
   failed_rows: string[]
+  failed_file_url?: string | null
 }
 
 export interface ImportPreviewResponse {
@@ -97,4 +98,20 @@ export function commitImportProducts(file: File, mapping: Record<string, string>
   return http.post<ImportResponse>('/products/import/commit', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
   })
+}
+
+export interface ImportTemplateItem {
+  id: number
+  name: string
+  mapping: Record<string, string>
+  created_at: string
+  updated_at: string
+}
+
+export function listImportTemplates() {
+  return http.get<ImportTemplateItem[]>('/products/import/templates')
+}
+
+export function saveImportTemplate(payload: { name: string; mapping: Record<string, string> }) {
+  return http.post<ImportTemplateItem>('/products/import/templates', payload)
 }

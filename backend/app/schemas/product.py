@@ -68,6 +68,7 @@ class ProductListResponse(BaseModel):
 class ImportProductsResponse(BaseModel):
     created_count: int
     failed_rows: list[str]
+    failed_file_url: str | None = None
 
 
 class ImportPreviewResponse(BaseModel):
@@ -78,6 +79,21 @@ class ImportPreviewResponse(BaseModel):
 
 class ImportCommitRequest(BaseModel):
     mapping: dict[str, str]
+
+
+class ImportTemplateCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    mapping: dict[str, str]
+
+
+class ImportTemplateOut(BaseModel):
+    id: int
+    name: str
+    mapping: dict[str, str]
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
 
 
 class UploadImageResponse(BaseModel):

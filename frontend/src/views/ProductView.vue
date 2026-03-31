@@ -153,6 +153,14 @@
     </el-upload>
 
     <div v-if="importPreview.headers.length" style="margin-top: 14px">
+      <div style="display: flex; gap: 12px; align-items: center; margin-bottom: 12px; flex-wrap: wrap">
+        <el-select v-model="selectedTemplateId" placeholder="选择已保存映射模板" clearable style="width: 280px" @change="applySelectedTemplate">
+          <el-option v-for="tpl in importTemplates" :key="tpl.id" :label="tpl.name" :value="tpl.id" />
+        </el-select>
+        <el-input v-model="templateName" placeholder="输入模板名称后保存当前映射" style="width: 260px" clearable />
+        <el-button @click="saveCurrentTemplate" :disabled="!templateName.trim()">保存映射模板</el-button>
+      </div>
+
       <el-divider content-position="left">字段映射</el-divider>
       <el-row :gutter="12">
         <el-col v-for="field in requiredImportFields" :key="field" :span="8" style="margin-bottom: 10px">
@@ -169,6 +177,7 @@
     </div>
 
     <template #footer>
+      <a v-if="lastFailedFileUrl" :href="lastFailedFileUrl" target="_blank" style="margin-right: 12px">下载失败行文件</a>
       <el-button @click="importDialogVisible = false">取消</el-button>
       <el-button type="primary" :disabled="!importFile" :loading="importing" @click="submitImport">确认导入</el-button>
     </template>
@@ -185,7 +194,10 @@ import {
   commitImportProducts,
   deleteProduct,
   getProducts,
+  listImportTemplates,
   previewImportProducts,
+  saveImportTemplate,
+  type ImportTemplateItem,
   type ImportPreviewResponse,
   type ProductItem,
   type ProductPayload,
@@ -234,6 +246,10 @@ const importPreview = reactive<ImportPreviewResponse>({
   suggested_mapping: {},
 })
 const requiredImportFields = ['sku_code', 'title_zh', 'price', 'currency', 'stock', 'status']
+const importTemplates = ref<ImportTemplateItem[]>([])
+const selectedTemplateId = ref<number | null>(null)
+const templateName = ref('')
+const lastFailedFileUrl = ref('')
 const importMapping = reactive<Record<string, string>>({
   sku_code: '',
   title_zh: '',
@@ -346,13 +362,61 @@ async function removeItem(id: number) {
 
 function openImportDialog() {
   importFile.value = null
+  lastFailedFileUrl.value = ''
+  selectedTemplateId.value = null
+  templateName.value = ''
   importPreview.headers = []
   importPreview.sample_rows = []
   importPreview.suggested_mapping = {}
   Object.keys(importMapping).forEach((key) => {
     importMapping[key] = ''
   })
+  loadImportTemplates()
   importDialogVisible.value = true
+}
+
+async function loadImportTemplates() {
+  try {
+    const { data } = await listImportTemplates()
+    importTemplates.value = data
+  } catch {
+    // 保持导入流程可用，模板加载失败不阻断。
+    importTemplates.value = []
+  }
+}
+
+function applySelectedTemplate() {
+  if (!selectedTemplateId.value) return
+  const target = importTemplates.value.find((item) => item.id === selectedTemplateId.value)
+  if (!target) return
+  Object.keys(importMapping).forEach((key) => {
+    importMapping[key] = target.mapping[key] || ''
+  })
+  ElMessage.success(`已应用模板：${target.name}`)
+}
+
+async function saveCurrentTemplate() {
+  const name = templateName.value.trim()
+  if (!name) {
+    ElMessage.warning('请输入模板名称')
+    return
+  }
+  const payload: Record<string, string> = {}
+  Object.keys(importMapping).forEach((key) => {
+    if (importMapping[key]) payload[key] = importMapping[key]
+  })
+  if (!Object.keys(payload).length) {
+    ElMessage.warning('请先完成至少一个字段映射')
+    return
+  }
+  try {
+    await saveImportTemplate({ name, mapping: payload })
+    ElMessage.success('映射模板已保存')
+    templateName.value = ''
+    await loadImportTemplates()
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.detail || '保存模板失败')
+  }
 }
 
 async function onImportFileChange(uploadFile: any) {
@@ -395,6 +459,7 @@ async function submitImport() {
 
     const { data } = await commitImportProducts(importFile.value, payload)
     ElMessage.success(`导入完成，成功 ${data.created_count} 条`)
+    lastFailedFileUrl.value = data.failed_file_url || ''
     if (data.failed_rows?.length) {
       ElMessage.warning(`有 ${data.failed_rows.length} 条导入失败，请检查字段格式`)
       console.warn(data.failed_rows)

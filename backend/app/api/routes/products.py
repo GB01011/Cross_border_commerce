@@ -15,11 +15,14 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.security import get_current_user
 from app.db.session import get_db
+from app.models.ai_generation import ImportMappingTemplate
 from app.models.product import Product
 from app.schemas.product import (
     ImportCommitRequest,
     ImportPreviewResponse,
     ImportProductsResponse,
+    ImportTemplateCreateRequest,
+    ImportTemplateOut,
     ProductCreate,
     ProductListResponse,
     ProductOut,
@@ -142,6 +145,33 @@ def _to_entity(payload: ProductCreate) -> Product:
     )
 
 
+def _export_failed_rows(failed_rows: list[dict]) -> str | None:
+    if not failed_rows:
+        return None
+
+    base_path = Path(settings.media_root).resolve()
+    target_dir = base_path / "import_failures"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    name = f"failed_rows_{datetime.now().strftime('%Y%m%d_%H%M%S%f')}.csv"
+    target = target_dir / name
+
+    headers = ["row_index", "error", "raw"]
+    with target.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=headers)
+        writer.writeheader()
+        for row in failed_rows:
+            writer.writerow(
+                {
+                    "row_index": row.get("row_index"),
+                    "error": row.get("error"),
+                    "raw": json.dumps(row.get("raw"), ensure_ascii=False),
+                }
+            )
+
+    relative = target.relative_to(base_path).as_posix()
+    return f"{settings.media_base_url.rstrip('/')}/{relative}"
+
+
 @router.get("", response_model=ProductListResponse)
 def list_products(
     page: int = Query(default=1, ge=1),
@@ -262,6 +292,7 @@ async def import_products(
 
     created_count = 0
     failed_rows: list[str] = []
+    failed_details: list[dict] = []
 
     for idx, row in enumerate(rows, start=1):
         try:
@@ -271,9 +302,11 @@ async def import_products(
             created_count += 1
         except Exception as exc:
             failed_rows.append(f"第{idx}行失败: {exc}")
+            failed_details.append({"row_index": idx, "error": str(exc), "raw": row})
 
     db.commit()
-    return ImportProductsResponse(created_count=created_count, failed_rows=failed_rows)
+    failed_file_url = _export_failed_rows(failed_details)
+    return ImportProductsResponse(created_count=created_count, failed_rows=failed_rows, failed_file_url=failed_file_url)
 
 
 @router.post("/import/preview", response_model=ImportPreviewResponse)
@@ -309,6 +342,7 @@ async def commit_import_products(
 
     created_count = 0
     failed_rows: list[str] = []
+    failed_details: list[dict] = []
 
     for idx, row in enumerate(rows, start=1):
         try:
@@ -317,6 +351,36 @@ async def commit_import_products(
             created_count += 1
         except Exception as exc:
             failed_rows.append(f"第{idx}行失败: {exc}")
+            failed_details.append({"row_index": idx, "error": str(exc), "raw": row})
 
     db.commit()
-    return ImportProductsResponse(created_count=created_count, failed_rows=failed_rows)
+    failed_file_url = _export_failed_rows(failed_details)
+    return ImportProductsResponse(created_count=created_count, failed_rows=failed_rows, failed_file_url=failed_file_url)
+
+
+@router.get("/import/templates", response_model=list[ImportTemplateOut])
+def list_import_templates(
+    db: Session = Depends(get_db),
+    _: str = Depends(get_current_user),
+) -> list[ImportTemplateOut]:
+    return db.query(ImportMappingTemplate).order_by(ImportMappingTemplate.id.desc()).all()
+
+
+@router.post("/import/templates", response_model=ImportTemplateOut)
+def create_import_template(
+    payload: ImportTemplateCreateRequest,
+    db: Session = Depends(get_db),
+    _: str = Depends(get_current_user),
+) -> ImportTemplateOut:
+    existing = db.query(ImportMappingTemplate).filter(ImportMappingTemplate.name == payload.name).first()
+    if existing:
+        existing.mapping = payload.mapping
+        db.commit()
+        db.refresh(existing)
+        return existing
+
+    entity = ImportMappingTemplate(name=payload.name, mapping=payload.mapping)
+    db.add(entity)
+    db.commit()
+    db.refresh(entity)
+    return entity

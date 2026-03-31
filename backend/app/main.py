@@ -9,8 +9,10 @@ from app.api.router import api_router
 from app.core.config import settings
 from app.db.base import Base
 from app.db.session import engine
+from app.models.ai_generation import AIGenerationTask, AIModelConfig, ImportMappingTemplate
 from app.models.competitor_task import CompetitorTask, CompetitorTaskRun, DataAsset
 from app.models.product import Product
+from app.models.rag_workspace import RagChunk, RagFile, RagMessage, RagSession
 
 
 def _run_lightweight_migrations() -> None:
@@ -25,12 +27,31 @@ def _run_lightweight_migrations() -> None:
                 text("ALTER TABLE competitor_tasks ADD COLUMN use_playwright BOOLEAN DEFAULT 0")
             )
 
+        rag_session_rows = conn.execute(text("PRAGMA table_info(rag_sessions)")).fetchall()
+        rag_session_cols = {row[1] for row in rag_session_rows}
+        if rag_session_rows and "profit_config_json" not in rag_session_cols:
+            conn.execute(text("ALTER TABLE rag_sessions ADD COLUMN profit_config_json JSON"))
+        if rag_session_rows and "profit_config_source" not in rag_session_cols:
+            conn.execute(text("ALTER TABLE rag_sessions ADD COLUMN profit_config_source VARCHAR(32)"))
+
+        rag_message_rows = conn.execute(text("PRAGMA table_info(rag_messages)")).fetchall()
+        rag_message_cols = {row[1] for row in rag_message_rows}
+        if rag_message_rows and "trace_payload" not in rag_message_cols:
+            conn.execute(text("ALTER TABLE rag_messages ADD COLUMN trace_payload JSON"))
+
 
 def create_app() -> FastAPI:
     _ = Product
     _ = CompetitorTask
     _ = CompetitorTaskRun
     _ = DataAsset
+    _ = AIModelConfig
+    _ = AIGenerationTask
+    _ = ImportMappingTemplate
+    _ = RagSession
+    _ = RagFile
+    _ = RagChunk
+    _ = RagMessage
     Base.metadata.create_all(bind=engine)
     _run_lightweight_migrations()
 

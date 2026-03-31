@@ -1,14 +1,14 @@
-# 跨境电商系统（第1-2批：工程底座 + 商品基础闭环）
+# 跨境电商系统（第1-4批）
 
-当前版本已完成工程底座与商品基础业务闭环，可用于后续批次能力扩展。
+当前版本已覆盖工程底座、商品管理闭环、竞品任务中心、AI 文案与知识库问答能力，可作为后续批次扩展基础。
 
 ## 目录结构
 
 ```
-frontend/   Vue 3 + Element Plus 前端骨架
-backend/    FastAPI 后端骨架 + JWT 示例鉴权 + OpenAPI 导出
+frontend/   Vue 3 + Element Plus 管理后台
+backend/    FastAPI + JWT + 商品/竞品/AI/RAG 接口
 infra/      Docker Compose 中间件编排
-docs/       环境准备、验收清单、模型建议
+docs/       环境准备、批次验收清单、模型建议
 ```
 
 ## 已实现功能
@@ -19,8 +19,13 @@ docs/       环境准备、验收清单、模型建议
 - 登录鉴权：`POST /api/v1/auth/login`（JWT 签发与校验）
 - 商品管理：`GET/POST/PUT/DELETE /api/v1/products`（分页、搜索、状态筛选、软删除）
 - 图片上传：`POST /api/v1/products/upload-image`（jpg/jpeg/png/webp，大小限制）
-- 批量导入：`POST /api/v1/products/import`（csv/xlsx/xls/json/txt）
+- 商品导入增强：`/import/preview`、`/import/commit`、`/import/templates`（预览、映射、模板复用、失败行导出）
+- 竞品任务中心：`/api/v1/competitors/tasks`（创建、执行、定时开始/停止、运行记录）
+- AI 文案中心：`/api/v1/ai`（模型列表与切换、同步生成、异步任务、一键回填）
+- AI 任务实时推送：`WS /api/v1/ai/ws/tasks/{task_id}`（阶段日志与状态推送）
+- RAG 知识库：`/api/v1/rag`（会话管理、文件上传入库、问答、利润配置、会话停止/重试）
 - 数据层：SQLAlchemy + Pydantic 模型，默认 SQLite，可切换 PostgreSQL
+- 多数据存储：SQLite + MongoDB（竞品快照）
 - OpenAPI 文档：`/api/v1/docs`、`/api/v1/redoc`，支持契约导出
 
 ### 前端能力（Vue 3 + Element Plus）
@@ -29,8 +34,11 @@ docs/       环境准备、验收清单、模型建议
 - 管理后台布局（侧边导航 + 顶栏退出）
 - 商品页闭环：新增、编辑、删除、分页、搜索、状态筛选
 - 商品主图上传与预览
-- 批量导入商品（对接后端导入接口）
-- 竞品分析、智能体、设置等页面骨架
+- 批量导入增强：预览样例、字段映射、模板保存与套用、失败行导出提示
+- 竞品情报分析室：任务管理、任务执行与状态查看
+- AI 文案中心：同步/异步生成、任务日志展示、结果回填
+- 知识库问答：多会话、多文件上传、问答与引用片段、利润配置面板
+- 数据库中心：公司数据 / 爬取之后的数据 / 其他
 
 ### 基础设施与工程化
 
@@ -38,7 +46,7 @@ docs/       环境准备、验收清单、模型建议
 - Docker Compose 中间件编排：PostgreSQL / Redis / MongoDB / MinIO
 - Milvus 按 profile 可选启用
 - 后端 Dockerfile
-- 验收与实施文档（批次01、批次02）
+- 验收与实施文档（批次01-04）
 
 ## 快速启动（不含 Docker）
 
@@ -68,5 +76,8 @@ docs/       环境准备、验收清单、模型建议
 ## 验收文档
 
 - docs/批次01-架构验收清单.md
+- docs/批次02-商品基础闭环验收清单.md
+- docs/批次03-竞品抓取与导入增强验收清单.md
+- docs/批次04-AI文案与实时任务验收清单.md
 - docs/环境准备-Windows11-AMD780M.md
 - docs/模型选型建议-跨境电商.md

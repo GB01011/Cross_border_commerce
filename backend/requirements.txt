@@ -11,3 +11,7 @@ openpyxl==3.1.5
 pymongo==4.14.1
 requests==2.32.5
 beautifulsoup4==4.13.5
+python-docx==1.2.0
+pypdf==6.1.1
+rapidocr-onnxruntime==1.4.4
+pypdfium2==4.30.1

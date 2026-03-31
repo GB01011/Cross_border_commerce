@@ -16,6 +16,10 @@ dist/
 *.env.local
 *.db
 
+# Runtime
+*.log
+backend/media/
+
 # OS
 .DS_Store
 Thumbs.db

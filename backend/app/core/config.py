@@ -16,6 +16,15 @@ class Settings(BaseSettings):
     competitor_max_retries: int = 2
     competitor_min_interval_minutes: int = 10
 
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_default_model: str = "deepseek-r1:8b"
+    ollama_embedding_model: str = "nomic-embed-text:latest"
+    ai_async_poll_seconds: int = 1
+    ai_task_timeout_seconds: int = 300
+    rag_chunk_size: int = 900
+    rag_chunk_overlap: int = 120
+    rag_top_k: int = 5
+
     jwt_secret: str = "replace_me_in_production"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 120

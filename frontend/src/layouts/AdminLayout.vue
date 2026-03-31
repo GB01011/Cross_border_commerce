@@ -12,6 +12,7 @@
         <el-menu-item index="/">仪表盘</el-menu-item>
         <el-menu-item index="/product">私密产品库</el-menu-item>
         <el-menu-item index="/intelligence">竞品情报分析室</el-menu-item>
+        <el-menu-item index="/knowledge">知识库问答</el-menu-item>
         <el-sub-menu index="database">
           <template #title>数据库</template>
           <el-menu-item index="/database/company">公司数据</el-menu-item>
