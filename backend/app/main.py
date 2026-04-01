@@ -8,11 +8,21 @@ from sqlalchemy import text
 from app.api.router import api_router
 from app.core.config import settings
 from app.db.base import Base
-from app.db.session import engine
+from app.db.session import SessionLocal, engine
 from app.models.ai_generation import AIGenerationTask, AIModelConfig, ImportMappingTemplate
 from app.models.competitor_task import CompetitorTask, CompetitorTaskRun, DataAsset
 from app.models.product import Product
-from app.models.rag_workspace import RagChunk, RagFile, RagMessage, RagSession
+from app.models.rag_workspace import (
+    AnalysisTemplate,
+    ComplianceRule,
+    RagEmbeddingCache,
+    RagAskTask,
+    RagChunk,
+    RagFile,
+    RagMessage,
+    RagSession,
+)
+from app.services.rag_service import rag_service
 
 
 def _run_lightweight_migrations() -> None:
@@ -38,6 +48,8 @@ def _run_lightweight_migrations() -> None:
         rag_message_cols = {row[1] for row in rag_message_rows}
         if rag_message_rows and "trace_payload" not in rag_message_cols:
             conn.execute(text("ALTER TABLE rag_messages ADD COLUMN trace_payload JSON"))
+        if rag_message_rows and "structured_output" not in rag_message_cols:
+            conn.execute(text("ALTER TABLE rag_messages ADD COLUMN structured_output JSON"))
 
 
 def create_app() -> FastAPI:
@@ -52,8 +64,18 @@ def create_app() -> FastAPI:
     _ = RagFile
     _ = RagChunk
     _ = RagMessage
+    _ = RagAskTask
+    _ = AnalysisTemplate
+    _ = ComplianceRule
+    _ = RagEmbeddingCache
     Base.metadata.create_all(bind=engine)
     _run_lightweight_migrations()
+
+    db = SessionLocal()
+    try:
+        rag_service.ensure_phase5_defaults(db)
+    finally:
+        db.close()
 
     app = FastAPI(
         title=settings.app_name,

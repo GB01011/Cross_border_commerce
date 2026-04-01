@@ -46,6 +46,9 @@ class RagFileOut(BaseModel):
 class RagAskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     analysis_mode: Literal["general", "product_insight", "sales_ads", "profit", "compliance"] = "general"
+    template_id: int | None = None
+    file_ids: list[int] = Field(default_factory=list)
+    file_types: list[str] = Field(default_factory=list)
 
 
 class RagCitation(BaseModel):
@@ -63,6 +66,26 @@ class RagAskResponse(BaseModel):
     elapsed_ms: int
     citations: list[RagCitation]
     trace_payload: dict | None = None
+    structured_output: dict | None = None
+
+
+class RagAskTaskOut(BaseModel):
+    id: int
+    session_id: int
+    question: str
+    analysis_mode: str
+    status: str
+    progress: int
+    stage_logs: list[dict] | None = None
+    answer: str | None = None
+    citations: list[dict] | None = None
+    trace_payload: dict | None = None
+    error_message: str | None = None
+    elapsed_ms: int | None = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
 
 
 class RagMessageOut(BaseModel):
@@ -72,6 +95,7 @@ class RagMessageOut(BaseModel):
     content: str
     citations: list[dict] | None = None
     trace_payload: dict | None = None
+    structured_output: dict | None = None
     model_name: str | None = None
     duration_ms: int | None = None
     created_at: datetime
@@ -102,3 +126,75 @@ class ProfitConfigResponse(BaseModel):
     session_id: int
     config: dict
     source: str
+
+
+class AnalysisTemplateBase(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    category: Literal["product_insight", "sales_ads", "profit", "compliance", "general"] = "general"
+    prompt_prefix: str = Field(min_length=1, max_length=6000)
+    output_schema: dict | None = None
+    enabled: bool = True
+
+
+class AnalysisTemplateCreate(AnalysisTemplateBase):
+    pass
+
+
+class AnalysisTemplateUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    category: Literal["product_insight", "sales_ads", "profit", "compliance", "general"] | None = None
+    prompt_prefix: str | None = Field(default=None, min_length=1, max_length=6000)
+    output_schema: dict | None = None
+    enabled: bool | None = None
+
+
+class AnalysisTemplateOut(BaseModel):
+    id: int
+    name: str
+    category: str
+    prompt_prefix: str
+    output_schema: dict | None = None
+    enabled: bool
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class ComplianceRuleBase(BaseModel):
+    platform: str = Field(min_length=1, max_length=40)
+    region: str = Field(min_length=1, max_length=20)
+    rule_code: str = Field(min_length=1, max_length=80)
+    rule_name: str = Field(min_length=1, max_length=160)
+    description: str = Field(min_length=1, max_length=4000)
+    keyword_hints: list[str] = Field(default_factory=list)
+    enabled: bool = True
+
+
+class ComplianceRuleCreate(ComplianceRuleBase):
+    pass
+
+
+class ComplianceRuleUpdate(BaseModel):
+    platform: str | None = Field(default=None, min_length=1, max_length=40)
+    region: str | None = Field(default=None, min_length=1, max_length=20)
+    rule_code: str | None = Field(default=None, min_length=1, max_length=80)
+    rule_name: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = Field(default=None, min_length=1, max_length=4000)
+    keyword_hints: list[str] | None = None
+    enabled: bool | None = None
+
+
+class ComplianceRuleOut(BaseModel):
+    id: int
+    platform: str
+    region: str
+    rule_code: str
+    rule_name: str
+    description: str
+    keyword_hints: list[str] | None = None
+    enabled: bool
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}

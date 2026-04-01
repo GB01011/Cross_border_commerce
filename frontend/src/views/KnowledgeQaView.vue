@@ -45,6 +45,7 @@
             </el-upload>
             <el-button v-if="currentSessionId" @click="handleExport('excel')">导出Excel</el-button>
             <el-button v-if="currentSessionId" @click="handleExport('word')">导出Word</el-button>
+            <el-button @click="templateCenterVisible = true">模板中心</el-button>
             <el-button v-if="currentSessionId" @click="profitDialogVisible = true">利润配置</el-button>
             <el-button v-if="currentSessionId" type="warning" @click="handleStop">停止</el-button>
             <el-button v-if="currentSessionId" type="success" @click="handleRetry">重试</el-button>
@@ -58,6 +59,15 @@
         <el-alert type="info" :closable="false" style="margin-bottom: 8px">
           当前会话：{{ currentSession?.title }}
           <span style="margin-left: 8px; color: #6b7280">（{{ currentSession?.scope_mode }}）</span>
+        </el-alert>
+
+        <el-alert
+          v-if="analysisMode === 'compliance'"
+          type="warning"
+          :closable="false"
+          style="margin-bottom: 8px"
+        >
+          当前启用 Amazon US + EU 合规规则 {{ complianceRules.length }} 条，支持后续在模板中心增改。
         </el-alert>
 
         <el-table :data="files" border size="small" max-height="160" style="margin-bottom: 10px">
@@ -81,18 +91,38 @@
             <div v-if="msg.role === 'assistant' && msg.trace_payload" style="margin-top: 6px">
               <el-button size="small" @click="openTrace(msg.trace_payload)">查看计算过程</el-button>
             </div>
+            <div v-if="msg.role === 'assistant' && msg.structured_output" style="margin-top: 6px">
+              <el-button size="small" type="success" @click="openTrace(msg.structured_output)">查看结构化输出</el-button>
+            </div>
           </div>
         </div>
 
         <div style="display: flex; gap: 8px">
           <div style="width: 100%">
-            <el-select v-model="analysisMode" style="width: 240px; margin-bottom: 8px">
-              <el-option label="通用问答" value="general" />
-              <el-option label="选品与竞品洞察" value="product_insight" />
-              <el-option label="销售与广告分析" value="sales_ads" />
-              <el-option label="利润核算" value="profit" />
-              <el-option label="合规筛查" value="compliance" />
-            </el-select>
+            <div style="display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap">
+              <el-select v-model="analysisMode" style="width: 220px">
+                <el-option label="通用问答" value="general" />
+                <el-option label="选品与竞品洞察" value="product_insight" />
+                <el-option label="销售与广告分析" value="sales_ads" />
+                <el-option label="利润核算" value="profit" />
+                <el-option label="合规筛查" value="compliance" />
+              </el-select>
+              <el-select v-model="askMode" style="width: 160px">
+                <el-option label="统一异步进度" value="async" />
+                <el-option label="同步直出" value="sync" />
+              </el-select>
+              <el-select v-model="selectedTemplateId" clearable placeholder="分析模板(可选)" style="width: 260px">
+                <el-option v-for="tpl in templates" :key="tpl.id" :label="`${tpl.category} / ${tpl.name}`" :value="tpl.id" />
+              </el-select>
+              <el-select v-model="selectedFileTypes" multiple clearable placeholder="文件类型筛选" style="width: 220px">
+                <el-option label="CSV" value=".csv" />
+                <el-option label="Excel" value=".xlsx" />
+                <el-option label="JSON" value=".json" />
+                <el-option label="PDF" value=".pdf" />
+                <el-option label="DOCX" value=".docx" />
+                <el-option label="TXT" value=".txt" />
+              </el-select>
+            </div>
             <el-input
               v-model="question"
               type="textarea"
@@ -154,9 +184,117 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="templateCenterVisible" title="模板中心（分析模板 + 合规规则）" width="1120px">
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
+        <el-card shadow="never">
+          <template #header>
+            <div style="display: flex; justify-content: space-between; align-items: center">
+              <span>分析模板</span>
+              <el-button type="primary" text @click="pickTemplate()">新建模板</el-button>
+            </div>
+          </template>
+          <div style="max-height: 220px; overflow: auto; margin-bottom: 8px">
+            <div
+              v-for="tpl in templates"
+              :key="tpl.id"
+              style="padding: 8px; border: 1px solid #e5e7eb; border-radius: 6px; margin-bottom: 6px"
+            >
+              <div style="display: flex; justify-content: space-between; gap: 8px">
+                <div>
+                  <div style="font-weight: 600">{{ tpl.name }}</div>
+                  <div style="font-size: 12px; color: #6b7280">{{ tpl.category }}</div>
+                </div>
+                <div>
+                  <el-button text size="small" @click="pickTemplate(tpl)">编辑</el-button>
+                  <el-button text size="small" type="danger" @click="removeTemplate(tpl.id)">删除</el-button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <el-form label-width="90px">
+            <el-form-item label="模板名"><el-input v-model="templateForm.name" /></el-form-item>
+            <el-form-item label="分类">
+              <el-select v-model="templateForm.category" style="width: 100%">
+                <el-option label="general" value="general" />
+                <el-option label="product_insight" value="product_insight" />
+                <el-option label="sales_ads" value="sales_ads" />
+                <el-option label="profit" value="profit" />
+                <el-option label="compliance" value="compliance" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="模板内容"><el-input v-model="templateForm.prompt_prefix" type="textarea" :rows="4" /></el-form-item>
+            <el-form-item label="输出结构">
+              <el-input
+                v-model="templateForm.output_schema_text"
+                type="textarea"
+                :rows="5"
+                placeholder="可选，填写JSON对象用于字段化输出"
+              />
+            </el-form-item>
+            <el-form-item label="启用"><el-switch v-model="templateForm.enabled" /></el-form-item>
+          </el-form>
+          <el-button type="primary" @click="saveTemplate">保存模板</el-button>
+        </el-card>
+
+        <el-card shadow="never">
+          <template #header>
+            <div style="display: flex; justify-content: space-between; align-items: center">
+              <span>合规规则（Amazon US + EU）</span>
+              <el-button type="primary" text @click="pickComplianceRule()">新建规则</el-button>
+            </div>
+          </template>
+          <div style="max-height: 220px; overflow: auto; margin-bottom: 8px">
+            <div
+              v-for="rule in complianceRules"
+              :key="rule.id"
+              style="padding: 8px; border: 1px solid #e5e7eb; border-radius: 6px; margin-bottom: 6px"
+            >
+              <div style="display: flex; justify-content: space-between; gap: 8px">
+                <div>
+                  <div style="font-weight: 600">{{ rule.rule_code }} | {{ rule.rule_name }}</div>
+                  <div style="font-size: 12px; color: #6b7280">{{ rule.platform }} {{ rule.region }}</div>
+                </div>
+                <div>
+                  <el-button text size="small" @click="pickComplianceRule(rule)">编辑</el-button>
+                  <el-button text size="small" type="danger" @click="removeComplianceRule(rule.id)">删除</el-button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <el-form label-width="90px">
+            <el-form-item label="平台"><el-input v-model="complianceForm.platform" /></el-form-item>
+            <el-form-item label="区域"><el-input v-model="complianceForm.region" /></el-form-item>
+            <el-form-item label="规则编码"><el-input v-model="complianceForm.rule_code" /></el-form-item>
+            <el-form-item label="规则名称"><el-input v-model="complianceForm.rule_name" /></el-form-item>
+            <el-form-item label="说明"><el-input v-model="complianceForm.description" type="textarea" :rows="3" /></el-form-item>
+            <el-form-item label="关键词"><el-input v-model="complianceForm.keyword_text" placeholder="逗号分隔" /></el-form-item>
+            <el-form-item label="启用"><el-switch v-model="complianceForm.enabled" /></el-form-item>
+          </el-form>
+          <el-button type="primary" @click="saveComplianceRule">保存规则</el-button>
+        </el-card>
+      </div>
+    </el-dialog>
+
     <el-dialog v-model="traceDialogVisible" title="计算过程" width="900px">
       <el-alert type="info" :closable="false" style="margin-bottom: 10px">以下内容为本次结果对应的可追溯过程</el-alert>
       <pre style="max-height: 500px; overflow: auto; background: #f9fafb; padding: 10px; border-radius: 6px">{{ traceText }}</pre>
+    </el-dialog>
+
+    <el-dialog v-model="taskLogsVisible" title="统一异步进度" width="860px">
+      <div v-if="runningTask">
+        <el-progress :percentage="runningTask.progress || 0" :status="runningTask.status === 'failed' ? 'exception' : undefined" />
+        <div style="margin: 8px 0; color: #6b7280">状态：{{ runningTask.status }}，耗时：{{ runningTask.elapsed_ms || 0 }} ms</div>
+        <el-alert v-if="runningTask.error_message" type="error" :closable="false" :title="runningTask.error_message" style="margin-bottom: 8px" />
+        <div style="max-height: 300px; overflow: auto; border: 1px solid #e5e7eb; border-radius: 6px; padding: 8px">
+          <div v-for="(log, idx) in runningTask.stage_logs || []" :key="idx" style="font-size: 12px; margin-bottom: 6px">
+            {{ log.time }} | {{ log.progress ?? '-' }}% | {{ log.message }}
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <el-button v-if="runningTask?.status === 'running'" type="danger" @click="stopRunningTask">停止任务</el-button>
+        <el-button @click="taskLogsVisible = false">关闭</el-button>
+      </template>
     </el-dialog>
   </div>
 </template>
@@ -168,10 +306,18 @@ import { ElMessageBox } from 'element-plus'
 
 import {
   askRag,
+  askRagAsync,
+  createAnalysisTemplate,
+  createComplianceRule,
   createRagSession,
+  deleteAnalysisTemplate,
+  deleteComplianceRule,
   deleteRagSession,
   exportRagReport,
+  getRagAskTask,
   getProfitConfig,
+  listAnalysisTemplates,
+  listComplianceRules,
   listRagFiles,
   listRagMessages,
   listRagModels,
@@ -179,10 +325,16 @@ import {
   retryRagSession,
   saveProfitConfig,
   stopRagSession,
+  stopRagAskTask,
+  updateAnalysisTemplate,
+  updateComplianceRule,
   uploadProfitConfig,
   uploadRagFiles,
+  type AnalysisTemplate,
+  type ComplianceRule,
   type RagFile,
   type RagMessage,
+  type RagAskTask,
   type RagSession,
 } from '../api/rag'
 
@@ -194,12 +346,38 @@ const currentSessionId = ref<number | null>(null)
 
 const question = ref('')
 const analysisMode = ref<'general' | 'product_insight' | 'sales_ads' | 'profit' | 'compliance'>('general')
+const askMode = ref<'sync' | 'async'>('async')
 const asking = ref(false)
 const creating = ref(false)
 const createDialogVisible = ref(false)
 const profitDialogVisible = ref(false)
 const traceDialogVisible = ref(false)
 const traceText = ref('')
+const templates = ref<AnalysisTemplate[]>([])
+const selectedTemplateId = ref<number | null>(null)
+const complianceRules = ref<ComplianceRule[]>([])
+const selectedFileTypes = ref<string[]>([])
+const runningTask = ref<RagAskTask | null>(null)
+const taskLogsVisible = ref(false)
+const templateCenterVisible = ref(false)
+const templateForm = reactive({
+  id: 0,
+  name: '',
+  category: 'general' as 'general' | 'product_insight' | 'sales_ads' | 'profit' | 'compliance',
+  prompt_prefix: '',
+  output_schema_text: '',
+  enabled: true,
+})
+const complianceForm = reactive({
+  id: 0,
+  platform: 'amazon',
+  region: 'US',
+  rule_code: '',
+  rule_name: '',
+  description: '',
+  keyword_text: '',
+  enabled: true,
+})
 
 const profitConfig = reactive({
   field_mapping: {
@@ -224,6 +402,127 @@ async function loadModels() {
   const { data } = await listRagModels()
   models.value = data.models
   if (!createForm.selected_model) createForm.selected_model = data.selected_model
+}
+
+async function loadTemplates() {
+  const { data } = await listAnalysisTemplates()
+  templates.value = data.filter((item) => item.enabled)
+}
+
+async function loadComplianceRules() {
+  const { data } = await listComplianceRules({ platform: 'amazon' })
+  complianceRules.value = data.filter((item) => item.enabled)
+}
+
+function pickTemplate(item?: AnalysisTemplate) {
+  templateForm.id = item?.id || 0
+  templateForm.name = item?.name || ''
+  templateForm.category = item?.category || 'general'
+  templateForm.prompt_prefix = item?.prompt_prefix || ''
+  templateForm.output_schema_text = item?.output_schema ? JSON.stringify(item.output_schema, null, 2) : ''
+  templateForm.enabled = item ? !!item.enabled : true
+}
+
+async function saveTemplate() {
+  try {
+    let outputSchema: Record<string, any> | null | undefined = undefined
+    if (templateForm.output_schema_text.trim()) {
+      try {
+        outputSchema = JSON.parse(templateForm.output_schema_text)
+      } catch {
+        ElMessage.warning('输出结构必须是合法JSON对象')
+        return
+      }
+      if (typeof outputSchema !== 'object' || Array.isArray(outputSchema)) {
+        ElMessage.warning('输出结构必须是JSON对象')
+        return
+      }
+    }
+
+    const payload = {
+      name: templateForm.name.trim(),
+      category: templateForm.category,
+      prompt_prefix: templateForm.prompt_prefix.trim(),
+      output_schema: outputSchema,
+      enabled: templateForm.enabled,
+    }
+    if (!payload.name || !payload.prompt_prefix) {
+      ElMessage.warning('请先填写模板名称和模板内容')
+      return
+    }
+    if (templateForm.id) {
+      await updateAnalysisTemplate(templateForm.id, payload)
+    } else {
+      await createAnalysisTemplate(payload)
+    }
+    ElMessage.success('模板已保存')
+    pickTemplate()
+    await loadTemplates()
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.detail || '保存模板失败')
+  }
+}
+
+async function removeTemplate(id: number) {
+  try {
+    await deleteAnalysisTemplate(id)
+    ElMessage.success('模板已删除')
+    await loadTemplates()
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.detail || '删除模板失败')
+  }
+}
+
+function pickComplianceRule(item?: ComplianceRule) {
+  complianceForm.id = item?.id || 0
+  complianceForm.platform = item?.platform || 'amazon'
+  complianceForm.region = item?.region || 'US'
+  complianceForm.rule_code = item?.rule_code || ''
+  complianceForm.rule_name = item?.rule_name || ''
+  complianceForm.description = item?.description || ''
+  complianceForm.keyword_text = (item?.keyword_hints || []).join(', ')
+  complianceForm.enabled = item ? !!item.enabled : true
+}
+
+async function saveComplianceRule() {
+  const payload = {
+    platform: complianceForm.platform.trim().toLowerCase(),
+    region: complianceForm.region.trim().toUpperCase(),
+    rule_code: complianceForm.rule_code.trim(),
+    rule_name: complianceForm.rule_name.trim(),
+    description: complianceForm.description.trim(),
+    keyword_hints: complianceForm.keyword_text
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean),
+    enabled: complianceForm.enabled,
+  }
+  if (!payload.rule_code || !payload.rule_name || !payload.description) {
+    ElMessage.warning('请先填写规则编码、规则名称和说明')
+    return
+  }
+  try {
+    if (complianceForm.id) {
+      await updateComplianceRule(complianceForm.id, payload)
+    } else {
+      await createComplianceRule(payload)
+    }
+    ElMessage.success('合规规则已保存')
+    pickComplianceRule()
+    await loadComplianceRules()
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.detail || '保存规则失败')
+  }
+}
+
+async function removeComplianceRule(id: number) {
+  try {
+    await deleteComplianceRule(id)
+    ElMessage.success('规则已删除')
+    await loadComplianceRules()
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.detail || '删除规则失败')
+  }
 }
 
 async function loadSessions() {
@@ -316,13 +615,80 @@ async function submitQuestion() {
   }
   asking.value = true
   try {
-    await askRag(currentSessionId.value, { question: question.value.trim(), analysis_mode: analysisMode.value })
+    const payload = {
+      question: question.value.trim(),
+      analysis_mode: analysisMode.value,
+      template_id: selectedTemplateId.value || undefined,
+      file_types: selectedFileTypes.value,
+    }
+    if (askMode.value === 'sync') {
+      await askRag(currentSessionId.value, payload)
+    } else {
+      try {
+        const { data } = await askRagAsync(currentSessionId.value, payload)
+        runningTask.value = data
+        taskLogsVisible.value = true
+        connectAskTaskSocket(data.id)
+      } catch (error: any) {
+        const status = error?.response?.status
+        const detail = String(error?.response?.data?.detail || '').toLowerCase()
+        const needFallback = status === 404 || detail.includes('not found')
+        if (!needFallback) {
+          throw error
+        }
+        ElMessage.warning('当前后端未启用异步问答接口，已自动降级为同步模式执行本次问题')
+        await askRag(currentSessionId.value, payload)
+      }
+    }
     question.value = ''
     await switchSession(currentSessionId.value)
   } catch (error: any) {
     ElMessage.error(error?.response?.data?.detail || '问答失败')
   } finally {
     asking.value = false
+  }
+}
+
+function connectAskTaskSocket(taskId: number) {
+  const token = localStorage.getItem('cb_token')
+  if (!token) return
+  const base = (window as any).__API_BASE__ || 'http://127.0.0.1:8000'
+  const wsBase = base.replace('http://', 'ws://').replace('https://', 'wss://')
+  const ws = new WebSocket(`${wsBase}/api/v1/rag/ws/ask-tasks/${taskId}?token=${encodeURIComponent(token)}`)
+  ws.onmessage = async (event) => {
+    try {
+      const data = JSON.parse(event.data)
+      if (data?.type !== 'update') return
+      runningTask.value = {
+        ...(runningTask.value || (await getRagAskTask(taskId)).data),
+        status: data.status,
+        progress: data.progress,
+        stage_logs: data.logs,
+        answer: data.answer,
+        citations: data.citations,
+        trace_payload: data.trace_payload,
+        error_message: data.error,
+        elapsed_ms: data.elapsed_ms,
+      }
+      if (['success', 'failed', 'stopped'].includes(data.status)) {
+        await switchSession(currentSessionId.value as number)
+        ws.close()
+      }
+    } catch {
+      // ignore payload parse errors
+    }
+  }
+}
+
+async function stopRunningTask() {
+  if (!runningTask.value) return
+  try {
+    await stopRagAskTask(runningTask.value.id)
+    const { data } = await getRagAskTask(runningTask.value.id)
+    runningTask.value = data
+    ElMessage.success('已请求停止当前问答任务')
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.detail || '停止任务失败')
   }
 }
 
@@ -384,5 +750,5 @@ function openTrace(payload: Record<string, any>) {
   traceDialogVisible.value = true
 }
 
-Promise.all([loadModels(), loadSessions()])
+Promise.all([loadModels(), loadSessions(), loadTemplates(), loadComplianceRules()])
 </script>

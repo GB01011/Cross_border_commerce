@@ -42,9 +42,51 @@ export interface RagMessage {
     excerpt: string
   }> | null
   trace_payload?: Record<string, any> | null
+  structured_output?: Record<string, any> | null
   model_name?: string | null
   duration_ms?: number | null
   created_at: string
+}
+
+export interface RagAskTask {
+  id: number
+  session_id: number
+  question: string
+  analysis_mode: 'general' | 'product_insight' | 'sales_ads' | 'profit' | 'compliance'
+  status: 'running' | 'success' | 'failed' | 'stopped'
+  progress: number
+  stage_logs?: Array<Record<string, any>> | null
+  answer?: string | null
+  citations?: Array<{ file_id?: number; file_name: string; chunk_index?: number; score?: number; excerpt: string }> | null
+  trace_payload?: Record<string, any> | null
+  error_message?: string | null
+  elapsed_ms?: number | null
+  created_at: string
+  updated_at: string
+}
+
+export interface AnalysisTemplate {
+  id: number
+  name: string
+  category: 'general' | 'product_insight' | 'sales_ads' | 'profit' | 'compliance'
+  prompt_prefix: string
+  output_schema?: Record<string, any> | null
+  enabled: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface ComplianceRule {
+  id: number
+  platform: string
+  region: string
+  rule_code: string
+  rule_name: string
+  description: string
+  keyword_hints?: string[] | null
+  enabled: boolean
+  created_at: string
+  updated_at: string
 }
 
 export function listRagModels() {
@@ -101,6 +143,9 @@ export function askRag(
   payload: {
     question: string
     analysis_mode?: 'general' | 'product_insight' | 'sales_ads' | 'profit' | 'compliance'
+    template_id?: number
+    file_ids?: number[]
+    file_types?: string[]
   },
 ) {
   return http.post<{
@@ -110,7 +155,29 @@ export function askRag(
     elapsed_ms: number
     citations: Array<{ file_id?: number; file_name: string; chunk_index?: number; score?: number; excerpt: string }>
     trace_payload?: Record<string, any> | null
+    structured_output?: Record<string, any> | null
   }>(`/rag/sessions/${sessionId}/ask`, payload, { timeout: 6 * 60 * 1000 })
+}
+
+export function askRagAsync(
+  sessionId: number,
+  payload: {
+    question: string
+    analysis_mode?: 'general' | 'product_insight' | 'sales_ads' | 'profit' | 'compliance'
+    template_id?: number
+    file_ids?: number[]
+    file_types?: string[]
+  },
+) {
+  return http.post<RagAskTask>(`/rag/sessions/${sessionId}/ask-async`, payload)
+}
+
+export function getRagAskTask(taskId: number) {
+  return http.get<RagAskTask>(`/rag/ask-tasks/${taskId}`)
+}
+
+export function stopRagAskTask(taskId: number) {
+  return http.post<RagAskTask>(`/rag/ask-tasks/${taskId}/stop`)
 }
 
 export function listRagMessages(sessionId: number) {
@@ -145,4 +212,55 @@ export function uploadProfitConfig(sessionId: number, file: File) {
     formData,
     { headers: { 'Content-Type': 'multipart/form-data' } },
   )
+}
+
+export function listAnalysisTemplates(category?: string) {
+  const suffix = category ? `?category=${encodeURIComponent(category)}` : ''
+  return http.get<AnalysisTemplate[]>(`/rag/templates${suffix}`)
+}
+
+export function createAnalysisTemplate(payload: {
+  name: string
+  category: 'general' | 'product_insight' | 'sales_ads' | 'profit' | 'compliance'
+  prompt_prefix: string
+  output_schema?: Record<string, any> | null
+  enabled?: boolean
+}) {
+  return http.post<AnalysisTemplate>('/rag/templates', payload)
+}
+
+export function updateAnalysisTemplate(templateId: number, payload: Partial<Omit<AnalysisTemplate, 'id' | 'created_at' | 'updated_at'>>) {
+  return http.put<AnalysisTemplate>(`/rag/templates/${templateId}`, payload)
+}
+
+export function deleteAnalysisTemplate(templateId: number) {
+  return http.delete<{ id: number; status: string }>(`/rag/templates/${templateId}`)
+}
+
+export function listComplianceRules(params?: { platform?: string; region?: string }) {
+  const query = new URLSearchParams()
+  if (params?.platform) query.set('platform', params.platform)
+  if (params?.region) query.set('region', params.region)
+  const suffix = query.toString() ? `?${query.toString()}` : ''
+  return http.get<ComplianceRule[]>(`/rag/compliance-rules${suffix}`)
+}
+
+export function createComplianceRule(payload: {
+  platform: string
+  region: string
+  rule_code: string
+  rule_name: string
+  description: string
+  keyword_hints?: string[]
+  enabled?: boolean
+}) {
+  return http.post<ComplianceRule>('/rag/compliance-rules', payload)
+}
+
+export function updateComplianceRule(ruleId: number, payload: Partial<Omit<ComplianceRule, 'id' | 'created_at' | 'updated_at'>>) {
+  return http.put<ComplianceRule>(`/rag/compliance-rules/${ruleId}`, payload)
+}
+
+export function deleteComplianceRule(ruleId: number) {
+  return http.delete<{ id: number; status: string }>(`/rag/compliance-rules/${ruleId}`)
 }

@@ -61,7 +61,74 @@ class RagMessage(Base):
     content: Mapped[str] = mapped_column(Text)
     citations: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
     trace_payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    structured_output: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     model_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class RagAskTask(Base):
+    __tablename__ = "rag_ask_tasks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    session_id: Mapped[int] = mapped_column(ForeignKey("rag_sessions.id", ondelete="CASCADE"), index=True)
+    question: Mapped[str] = mapped_column(Text)
+    analysis_mode: Mapped[str] = mapped_column(String(32), default="general")
+    status: Mapped[str] = mapped_column(String(20), default="running")
+    progress: Mapped[int] = mapped_column(Integer, default=0)
+    stage_logs: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
+    answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    citations: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
+    trace_payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    elapsed_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class AnalysisTemplate(Base):
+    __tablename__ = "analysis_templates"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    category: Mapped[str] = mapped_column(String(40), index=True)
+    prompt_prefix: Mapped[str] = mapped_column(Text)
+    output_schema: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    enabled: Mapped[int] = mapped_column(Integer, default=1)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class ComplianceRule(Base):
+    __tablename__ = "compliance_rules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    platform: Mapped[str] = mapped_column(String(40), index=True)
+    region: Mapped[str] = mapped_column(String(20), index=True)
+    rule_code: Mapped[str] = mapped_column(String(80), index=True)
+    rule_name: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str] = mapped_column(Text)
+    keyword_hints: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    enabled: Mapped[int] = mapped_column(Integer, default=1)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class RagEmbeddingCache(Base):
+    __tablename__ = "rag_embedding_cache"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    model_name: Mapped[str] = mapped_column(String(128), index=True)
+    text_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    embedding: Mapped[list[float]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

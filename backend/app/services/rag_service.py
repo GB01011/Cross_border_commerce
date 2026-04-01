@@ -4,17 +4,30 @@ import json
 import math
 import re
 import csv
+import hashlib
+import threading
 from datetime import datetime, timezone
 from io import BytesIO, StringIO
 from pathlib import Path
+from typing import Any, Callable
 
 import pandas as pd
 import requests
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.product import Product
-from app.models.rag_workspace import RagChunk, RagFile, RagMessage, RagSession
+from app.models.rag_workspace import (
+    AnalysisTemplate,
+    ComplianceRule,
+    RagEmbeddingCache,
+    RagAskTask,
+    RagChunk,
+    RagFile,
+    RagMessage,
+    RagSession,
+)
 
 
 def _now() -> datetime:
@@ -37,7 +50,111 @@ def _cosine_similarity(vec1: list[float], vec2: list[float]) -> float:
     return dot / (norm1 * norm2)
 
 
+def _tokenize_cn_en(text: str) -> set[str]:
+    parts = re.findall(r"[\u4e00-\u9fff]|[a-zA-Z0-9_]+", text.lower())
+    return {p for p in parts if p.strip()}
+
+
+def _lexical_overlap_score(query: str, content: str) -> float:
+    q = _tokenize_cn_en(query)
+    c = _tokenize_cn_en(content)
+    if not q or not c:
+        return 0.0
+    return len(q & c) / max(len(q), 1)
+
+
 class RagService:
+    DEFAULT_TEMPLATES = [
+        {
+            "name": "选品竞品洞察-标准模板",
+            "category": "product_insight",
+            "prompt_prefix": "请从市场机会、竞品差异、进入壁垒、风险点四部分输出，并给出优先级建议。",
+            "output_schema": {
+                "summary": "",
+                "opportunities": [""],
+                "competitor_gaps": [""],
+                "risks": [""],
+                "actions": [""],
+            },
+        },
+        {
+            "name": "销售广告优化-标准模板",
+            "category": "sales_ads",
+            "prompt_prefix": "请重点分析CTR、CVR、CPC、ACoS、ROI变化，并给出可执行优化动作与预期影响。",
+            "output_schema": {
+                "summary": "",
+                "metrics": {
+                    "ctr": "",
+                    "cvr": "",
+                    "cpc": "",
+                    "acos": "",
+                    "roi": "",
+                },
+                "issues": [""],
+                "actions": [""],
+            },
+        },
+        {
+            "name": "Amazon合规筛查-标准模板",
+            "category": "compliance",
+            "prompt_prefix": "请输出高/中/低风险分级，并明确每项风险触发依据与建议整改项。",
+            "output_schema": {
+                "summary": "",
+                "high_risk": [""],
+                "medium_risk": [""],
+                "low_risk": [""],
+                "actions": [""],
+            },
+        },
+        {
+            "name": "利润核算增强-标准模板",
+            "category": "profit",
+            "prompt_prefix": "请输出利润结论、主要成本项、敏感因子和优化动作。",
+            "output_schema": {
+                "summary": "",
+                "avg_net_profit": "",
+                "avg_roi": "",
+                "top_cost_items": [""],
+                "actions": [""],
+            },
+        },
+    ]
+
+    DEFAULT_COMPLIANCE_RULES = [
+        {
+            "platform": "amazon",
+            "region": "US",
+            "rule_code": "AMZ-US-CPSIA",
+            "rule_name": "儿童产品 CPSIA",
+            "description": "儿童类产品需满足 CPSIA 测试与标签要求。",
+            "keyword_hints": ["toy", "children", "kid", "婴儿", "儿童", "玩具"],
+        },
+        {
+            "platform": "amazon",
+            "region": "US",
+            "rule_code": "AMZ-US-FCC",
+            "rule_name": "电子产品 FCC",
+            "description": "无线或电子设备通常需要 FCC 合规信息。",
+            "keyword_hints": ["wireless", "bluetooth", "wifi", "charger", "电子", "无线"],
+        },
+        {
+            "platform": "amazon",
+            "region": "EU",
+            "rule_code": "AMZ-EU-CE",
+            "rule_name": "CE 标志",
+            "description": "进入欧盟市场的相关品类需满足 CE 标志及技术文件要求。",
+            "keyword_hints": ["ce", "欧盟", "电子", "儿童", "机械"],
+        },
+        {
+            "platform": "amazon",
+            "region": "EU",
+            "rule_code": "AMZ-EU-GPSR",
+            "rule_name": "GPSR 通用产品安全",
+            "description": "欧盟通用产品安全法规，要求责任主体与追溯信息完整。",
+            "keyword_hints": ["gpsr", "欧盟", "安全", "manufacturer", "importer"],
+        },
+    ]
+
     DEFAULT_PROFIT_FIELDS = {
         "sale_price": "price",
         "purchase_cost": "cost",
@@ -78,6 +195,115 @@ class RagService:
             total_files=0,
         )
         db.add(entity)
+        db.commit()
+        db.refresh(entity)
+        return entity
+
+    def ensure_phase5_defaults(self, db: Session) -> None:
+        exists_template = db.query(AnalysisTemplate.id).first()
+        if not exists_template:
+            for item in self.DEFAULT_TEMPLATES:
+                db.add(
+                    AnalysisTemplate(
+                        name=item["name"],
+                        category=item["category"],
+                        prompt_prefix=item["prompt_prefix"],
+                        output_schema=item.get("output_schema"),
+                        enabled=1,
+                    )
+                )
+
+        exists_rule = db.query(ComplianceRule.id).first()
+        if not exists_rule:
+            for item in self.DEFAULT_COMPLIANCE_RULES:
+                db.add(
+                    ComplianceRule(
+                        platform=item["platform"],
+                        region=item["region"],
+                        rule_code=item["rule_code"],
+                        rule_name=item["rule_name"],
+                        description=item["description"],
+                        keyword_hints=item["keyword_hints"],
+                        enabled=1,
+                    )
+                )
+
+        db.commit()
+
+    @staticmethod
+    def list_templates(db: Session, *, category: str | None = None) -> list[AnalysisTemplate]:
+        q = db.query(AnalysisTemplate)
+        if category:
+            q = q.filter(AnalysisTemplate.category == category)
+        return q.order_by(AnalysisTemplate.updated_at.desc()).all()
+
+    @staticmethod
+    def create_template(db: Session, payload: dict) -> AnalysisTemplate:
+        entity = AnalysisTemplate(
+            name=payload["name"].strip(),
+            category=payload["category"],
+            prompt_prefix=payload["prompt_prefix"].strip(),
+            output_schema=payload.get("output_schema"),
+            enabled=1 if payload.get("enabled", True) else 0,
+        )
+        db.add(entity)
+        db.commit()
+        db.refresh(entity)
+        return entity
+
+    @staticmethod
+    def update_template(db: Session, entity: AnalysisTemplate, payload: dict) -> AnalysisTemplate:
+        for key in ["name", "category", "prompt_prefix", "output_schema"]:
+            if key in payload and payload[key] is not None:
+                setattr(entity, key, payload[key])
+        if "enabled" in payload and payload["enabled"] is not None:
+            entity.enabled = 1 if payload["enabled"] else 0
+        db.commit()
+        db.refresh(entity)
+        return entity
+
+    @staticmethod
+    def list_compliance_rules(
+        db: Session,
+        *,
+        platform: str | None = None,
+        region: str | None = None,
+    ) -> list[ComplianceRule]:
+        q = db.query(ComplianceRule)
+        if platform:
+            q = q.filter(ComplianceRule.platform == platform)
+        if region:
+            q = q.filter(ComplianceRule.region == region)
+        return q.order_by(ComplianceRule.updated_at.desc()).all()
+
+    @staticmethod
+    def create_compliance_rule(db: Session, payload: dict) -> ComplianceRule:
+        entity = ComplianceRule(
+            platform=payload["platform"].strip().lower(),
+            region=payload["region"].strip().upper(),
+            rule_code=payload["rule_code"].strip(),
+            rule_name=payload["rule_name"].strip(),
+            description=payload["description"].strip(),
+            keyword_hints=payload.get("keyword_hints") or [],
+            enabled=1 if payload.get("enabled", True) else 0,
+        )
+        db.add(entity)
+        db.commit()
+        db.refresh(entity)
+        return entity
+
+    @staticmethod
+    def update_compliance_rule(db: Session, entity: ComplianceRule, payload: dict) -> ComplianceRule:
+        for key in ["platform", "region", "rule_code", "rule_name", "description", "keyword_hints"]:
+            if key in payload and payload[key] is not None:
+                val = payload[key]
+                if key == "platform":
+                    val = str(val).strip().lower()
+                elif key == "region":
+                    val = str(val).strip().upper()
+                setattr(entity, key, val)
+        if "enabled" in payload and payload["enabled"] is not None:
+            entity.enabled = 1 if payload["enabled"] else 0
         db.commit()
         db.refresh(entity)
         return entity
@@ -126,11 +352,18 @@ class RagService:
             for page in reader.pages:
                 pages.append(page.extract_text() or "")
             text = "\n".join(pages)
-            if not text.strip():
+            extraction_mode = "native_text"
+            if len(text.strip()) < 80:
+                table_text = self._extract_pdf_tables(file_bytes)
+                if table_text.strip():
+                    text = f"{text}\n\n{table_text}".strip()
+                    extraction_mode = "table_first"
+            if len(text.strip()) < 80:
                 text = self._ocr_pdf(file_bytes)
+                extraction_mode = "layout_ocr"
             if not text.strip():
                 raise ValueError("PDF 可能为扫描件，OCR未提取到有效文本")
-            return text, {"pages": len(reader.pages), "type": suffix}
+            return text, {"pages": len(reader.pages), "type": suffix, "extraction_mode": extraction_mode}
 
         raise ValueError("Unsupported file type. Allowed: csv/txt/xlsx/xls/json/docx/pdf")
 
@@ -153,7 +386,7 @@ class RagService:
                     img = bitmap.to_numpy()
                     result, _ = ocr(img)
                     if result:
-                        line_texts = [item[1] for item in result if len(item) > 1 and item[1]]
+                        line_texts = RagService._layout_order_ocr_lines(result)
                         all_text.append("\n".join(line_texts))
                 finally:
                     page.close()
@@ -161,6 +394,52 @@ class RagService:
             pdf.close()
 
         return "\n".join([x for x in all_text if x.strip()])
+
+    @staticmethod
+    def _layout_order_ocr_lines(result: list) -> list[str]:
+        rows: list[tuple[float, float, str]] = []
+        for item in result:
+            if len(item) < 2 or not item[1]:
+                continue
+            box = item[0] if item and isinstance(item[0], (list, tuple)) else None
+            text = str(item[1]).strip()
+            if not text:
+                continue
+            if box and len(box) >= 4:
+                xs = [float(p[0]) for p in box if isinstance(p, (list, tuple)) and len(p) >= 2]
+                ys = [float(p[1]) for p in box if isinstance(p, (list, tuple)) and len(p) >= 2]
+                if xs and ys:
+                    rows.append((sum(ys) / len(ys), min(xs), text))
+                    continue
+            rows.append((0.0, float(len(rows)), text))
+
+        rows.sort(key=lambda x: (round(x[0] / 12.0), x[1]))
+        return [x[2] for x in rows]
+
+    @staticmethod
+    def _extract_pdf_tables(file_bytes: bytes) -> str:
+        try:
+            import pdfplumber
+        except Exception:
+            return ""
+
+        lines: list[str] = []
+        try:
+            with pdfplumber.open(BytesIO(file_bytes)) as pdf:
+                for page_idx, page in enumerate(pdf.pages, start=1):
+                    tables = page.extract_tables() or []
+                    for t_idx, table in enumerate(tables, start=1):
+                        if not table:
+                            continue
+                        lines.append(f"[Table p{page_idx}-{t_idx}]")
+                        for row in table:
+                            cells = [(cell or "").replace("\n", " ").strip() for cell in row]
+                            if any(cells):
+                                lines.append(" | ".join(cells))
+        except Exception:
+            return ""
+
+        return "\n".join(lines)
 
     @staticmethod
     def split_chunks(text: str, chunk_size: int = 900, overlap: int = 120) -> list[str]:
@@ -179,7 +458,20 @@ class RagService:
             start = max(end - overlap, start + 1)
         return chunks
 
-    def embed_text(self, text: str) -> list[float]:
+    @staticmethod
+    def _embedding_hash(text: str) -> str:
+        return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()
+
+    def embed_text(self, db: Session, text: str) -> list[float]:
+        key = self._embedding_hash(text)
+        cached = (
+            db.query(RagEmbeddingCache)
+            .filter(RagEmbeddingCache.text_hash == key, RagEmbeddingCache.model_name == settings.ollama_embedding_model)
+            .first()
+        )
+        if cached and cached.embedding:
+            return [float(x) for x in cached.embedding]
+
         resp = requests.post(
             f"{settings.ollama_base_url}/api/embeddings",
             json={"model": settings.ollama_embedding_model, "prompt": text},
@@ -190,7 +482,14 @@ class RagService:
         emb = data.get("embedding")
         if not isinstance(emb, list):
             raise ValueError("embedding response invalid")
-        return [float(x) for x in emb]
+        values = [float(x) for x in emb]
+        with db.begin_nested():
+            db.add(RagEmbeddingCache(model_name=settings.ollama_embedding_model, text_hash=key, embedding=values))
+            try:
+                db.flush()
+            except IntegrityError:
+                pass
+        return values
 
     def ingest_file(self, db: Session, *, session: RagSession, file_name: str, file_bytes: bytes) -> RagFile:
         text, meta = self.parse_file_to_text(file_name, file_bytes)
@@ -214,7 +513,7 @@ class RagService:
         db.flush()
 
         for idx, chunk in enumerate(chunks, start=1):
-            emb = self.embed_text(chunk)
+            emb = self.embed_text(db, chunk)
             db.add(
                 RagChunk(
                     session_id=session.id,
@@ -255,31 +554,64 @@ class RagService:
         session: RagSession,
         question: str,
         analysis_mode: str = "general",
+        template_id: int | None = None,
+        file_ids: list[int] | None = None,
+        file_types: list[str] | None = None,
+        progress_cb: Callable[[int, str], None] | None = None,
     ) -> tuple[str, list[dict], int, dict | None]:
         if session.status == "stopped":
             raise ValueError("会话已停止，请重试或新建会话")
 
+        if progress_cb:
+            progress_cb(10, "开始向量化问题")
         started = datetime.now()
-        q_emb = self.embed_text(question)
-        chunks = db.query(RagChunk).filter(RagChunk.session_id == session.id).all()
+        q_emb = self.embed_text(db, question)
+        if progress_cb:
+            progress_cb(25, "开始检索知识片段")
+
+        file_ids = file_ids or []
+        wanted_types = {x.strip().lower() for x in (file_types or []) if x and x.strip()}
+
+        file_query = db.query(RagFile.id, RagFile.filename, RagFile.file_type).filter(RagFile.session_id == session.id)
+        if file_ids:
+            file_query = file_query.filter(RagFile.id.in_(file_ids))
+        if wanted_types:
+            file_query = file_query.filter(RagFile.file_type.in_(wanted_types))
+        file_rows = file_query.all()
+        selected_file_ids = [row.id for row in file_rows]
+        if not selected_file_ids:
+            raise ValueError("当前筛选条件下没有可检索文件")
+
+        chunks = db.query(RagChunk).filter(RagChunk.session_id == session.id, RagChunk.file_id.in_(selected_file_ids)).all()
         if not chunks:
             raise ValueError("该会话尚未上传可检索文件")
 
-        scored: list[tuple[float, RagChunk]] = []
+        coarse: list[tuple[float, RagChunk]] = []
         for chunk in chunks:
+            lexical = _lexical_overlap_score(question, chunk.content)
+            coarse.append((lexical, chunk))
+
+        coarse.sort(key=lambda x: x[0], reverse=True)
+        coarse_limit = max(settings.rag_top_k * 8, 40)
+        candidates = [item[1] for item in coarse[:coarse_limit]]
+        if not candidates:
+            candidates = chunks[:coarse_limit]
+
+        scored: list[tuple[float, RagChunk]] = []
+        for chunk in candidates:
             if not chunk.embedding:
                 continue
-            scored.append((_cosine_similarity(q_emb, chunk.embedding), chunk))
+            semantic = _cosine_similarity(q_emb, chunk.embedding)
+            lexical = _lexical_overlap_score(question, chunk.content)
+            hybrid_score = semantic * 0.85 + lexical * 0.15
+            scored.append((hybrid_score, chunk))
 
         scored.sort(key=lambda x: x[0], reverse=True)
         top = scored[: settings.rag_top_k]
 
         citations: list[dict] = []
         context_blocks: list[str] = []
-        file_name_map = {
-            item.id: item.filename
-            for item in db.query(RagFile.id, RagFile.filename).filter(RagFile.session_id == session.id).all()
-        }
+        file_name_map = {item.id: item.filename for item in file_rows}
 
         for score, chunk in top:
             excerpt = chunk.content[:320]
@@ -296,8 +628,18 @@ class RagService:
                 }
             )
 
+        if progress_cb:
+            progress_cb(45, "组织上下文并构建提示词")
+
         hybrid_context = self._build_hybrid_context(db) if session.scope_mode == "hybrid" else ""
         rag_context = "\n\n".join(context_blocks)
+        template_prompt = ""
+        template_schema: dict[str, Any] | None = None
+        if template_id:
+            tpl = db.query(AnalysisTemplate).filter(AnalysisTemplate.id == template_id, AnalysisTemplate.enabled == 1).first()
+            if tpl:
+                template_prompt = tpl.prompt_prefix.strip()
+            template_schema = tpl.output_schema
 
         if analysis_mode == "profit":
             profit_answer, trace_payload = self._build_profit_answer(db=db, session=session)
@@ -321,18 +663,28 @@ class RagService:
                 db.commit()
                 return profit_answer, citations, elapsed_ms, trace_payload
 
+        compliance_trace = None
+        if analysis_mode == "compliance":
+            compliance_trace = self._scan_compliance_risks(db=db, context_text=rag_context)
+
         mode_prompt = self._analysis_mode_prompt(analysis_mode)
         prompt = (
             "你是跨境电商数据分析助手。\n"
             "请严格基于给定资料回答，若资料不足请明确说明‘资料不足’并指出还需要什么数据。\n"
             "回答结构建议: 结论 -> 关键依据 -> 可执行建议。\n"
             "如果涉及利润，请展示可追溯过程和公式。\n\n"
+            f"【模板指导】\n{template_prompt or '无'}\n\n"
+            "【结构化输出要求】\n"
+            "若提供结构模板，请在答案末尾补充一个 JSON 对象（仅对象，不要数组），字段尽量与模板一致。\n"
+            f"结构模板:\n{self._schema_prompt(template_schema)}\n\n"
             f"【分析模式】\n{mode_prompt}\n\n"
             f"【用户问题】\n{question}\n\n"
             f"【知识库检索片段】\n{rag_context}\n\n"
             f"【系统业务上下文】\n{hybrid_context}\n"
         )
 
+        if progress_cb:
+            progress_cb(70, "调用模型生成答案")
         try:
             resp = requests.post(
                 f"{settings.ollama_base_url}/api/generate",
@@ -346,6 +698,9 @@ class RagService:
         answer = resp.json().get("response", "").strip()
         if not answer:
             answer = "模型未返回有效内容，请重试。"
+        structured_output = self._extract_structured_output(answer, template_schema)
+
+        trace_payload = compliance_trace
 
         elapsed_ms = int((datetime.now() - started).total_seconds() * 1000)
 
@@ -356,7 +711,8 @@ class RagService:
                 role="assistant",
                 content=answer,
                 citations=citations,
-                trace_payload=None,
+                trace_payload=trace_payload,
+                structured_output=structured_output,
                 model_name=session.selected_model,
                 duration_ms=elapsed_ms,
             )
@@ -366,7 +722,14 @@ class RagService:
             session.title = _safe_title(question)
         db.commit()
 
-        return answer, citations, elapsed_ms, None
+        if progress_cb:
+            progress_cb(100, "任务完成")
+
+        merged_trace = dict(trace_payload or {}) if trace_payload else {}
+        if structured_output is not None:
+            merged_trace["structured_output"] = structured_output
+
+        return answer, citations, elapsed_ms, (merged_trace if merged_trace else None)
 
     @staticmethod
     def _analysis_mode_prompt(mode: str) -> str:
@@ -378,6 +741,156 @@ class RagService:
             "compliance": "聚焦合规与风险，优先输出认证、侵权、平台规则风险提示",
         }
         return mapping.get(mode, mapping["general"])
+
+    @staticmethod
+    def _schema_prompt(schema: dict[str, Any] | None) -> str:
+        if not schema:
+            return "无"
+        return json.dumps(schema, ensure_ascii=False, indent=2)
+
+    @staticmethod
+    def _extract_structured_output(answer: str, schema: dict[str, Any] | None) -> dict | None:
+        if not schema:
+            return None
+        candidates = re.findall(r"\{[\s\S]*?\}", answer)
+        for item in reversed(candidates):
+            try:
+                data = json.loads(item)
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                continue
+        return None
+
+    @staticmethod
+    def _scan_compliance_risks(db: Session, *, context_text: str) -> dict:
+        rules = db.query(ComplianceRule).filter(ComplianceRule.enabled == 1).all()
+        low_ctx = context_text.lower()
+        hits: list[dict] = []
+        for rule in rules:
+            hints = rule.keyword_hints or []
+            matched = [kw for kw in hints if str(kw).strip() and str(kw).lower() in low_ctx]
+            if matched:
+                hits.append(
+                    {
+                        "platform": rule.platform,
+                        "region": rule.region,
+                        "rule_code": rule.rule_code,
+                        "rule_name": rule.rule_name,
+                        "description": rule.description,
+                        "matched_keywords": matched,
+                        "risk_level": "high" if len(matched) >= 2 else "medium",
+                    }
+                )
+        return {
+            "compliance_rule_hits": hits,
+            "hit_count": len(hits),
+            "scan_scope": "amazon_us_eu",
+        }
+
+    def create_async_ask_task(
+        self,
+        db: Session,
+        *,
+        session: RagSession,
+        question: str,
+        analysis_mode: str,
+        template_id: int | None,
+        file_ids: list[int],
+        file_types: list[str],
+    ) -> RagAskTask:
+        task = RagAskTask(
+            session_id=session.id,
+            question=question,
+            analysis_mode=analysis_mode,
+            status="running",
+            progress=0,
+            stage_logs=[{"time": _now().isoformat(), "stage": "queued", "message": "任务已创建"}],
+        )
+        db.add(task)
+        db.commit()
+        db.refresh(task)
+
+        def _runner() -> None:
+            from app.db.session import SessionLocal
+
+            run_db = SessionLocal()
+            try:
+                run_task = run_db.query(RagAskTask).filter(RagAskTask.id == task.id).first()
+                run_session = run_db.query(RagSession).filter(RagSession.id == session.id).first()
+                if not run_task or not run_session:
+                    return
+
+                def progress_cb(percent: int, message: str) -> None:
+                    latest = run_db.query(RagAskTask).filter(RagAskTask.id == task.id).first()
+                    if not latest or latest.status != "running":
+                        raise RuntimeError("task-stopped")
+                    logs = list(latest.stage_logs or [])
+                    logs.append(
+                        {
+                            "time": _now().isoformat(),
+                            "stage": "running",
+                            "progress": int(max(0, min(percent, 100))),
+                            "message": message,
+                        }
+                    )
+                    latest.progress = int(max(0, min(percent, 100)))
+                    latest.stage_logs = logs
+                    run_db.commit()
+
+                try:
+                    answer, citations, elapsed_ms, trace_payload = self.answer_question(
+                        run_db,
+                        session=run_session,
+                        question=question,
+                        analysis_mode=analysis_mode,
+                        template_id=template_id,
+                        file_ids=file_ids,
+                        file_types=file_types,
+                        progress_cb=progress_cb,
+                    )
+                    run_task.status = "success"
+                    run_task.progress = 100
+                    run_task.answer = answer
+                    run_task.citations = citations
+                    run_task.trace_payload = trace_payload
+                    run_task.elapsed_ms = elapsed_ms
+                    logs = list(run_task.stage_logs or [])
+                    logs.append({"time": _now().isoformat(), "stage": "done", "progress": 100, "message": "问答完成"})
+                    run_task.stage_logs = logs
+                    run_db.commit()
+                except RuntimeError as exc:
+                    if str(exc) == "task-stopped":
+                        run_task.status = "stopped"
+                        logs = list(run_task.stage_logs or [])
+                        logs.append({"time": _now().isoformat(), "stage": "stopped", "message": "用户已停止任务"})
+                        run_task.stage_logs = logs
+                        run_db.commit()
+                    else:
+                        raise
+                except Exception as exc:
+                    run_task.status = "failed"
+                    run_task.error_message = str(exc)
+                    logs = list(run_task.stage_logs or [])
+                    logs.append({"time": _now().isoformat(), "stage": "failed", "message": str(exc)})
+                    run_task.stage_logs = logs
+                    run_db.commit()
+            finally:
+                run_db.close()
+
+        threading.Thread(target=_runner, daemon=True).start()
+        return task
+
+    @staticmethod
+    def stop_async_ask_task(db: Session, task: RagAskTask) -> RagAskTask:
+        if task.status == "running":
+            task.status = "stopped"
+            logs = list(task.stage_logs or [])
+            logs.append({"time": _now().isoformat(), "stage": "stopped", "message": "已请求停止"})
+            task.stage_logs = logs
+            db.commit()
+            db.refresh(task)
+        return task
 
     def get_profit_config(self, session: RagSession) -> dict:
         base_terms = {
