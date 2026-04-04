@@ -21,6 +21,8 @@ class RagSessionOut(BaseModel):
     scope_mode: str
     selected_model: str
     status: str
+    parent_session_id: int | None = None
+    context_window: int
     total_files: int
     profit_config_json: dict | None = None
     profit_config_source: str | None = None
@@ -49,6 +51,16 @@ class RagAskRequest(BaseModel):
     template_id: int | None = None
     file_ids: list[int] = Field(default_factory=list)
     file_types: list[str] = Field(default_factory=list)
+    quote_message_ids: list[int] = Field(default_factory=list)
+
+
+class RagContextWindowRequest(BaseModel):
+    context_window: int = Field(ge=0, le=30)
+
+
+class RagBranchRequest(BaseModel):
+    source_message_id: int
+    title: str | None = Field(default=None, max_length=160)
 
 
 class RagCitation(BaseModel):

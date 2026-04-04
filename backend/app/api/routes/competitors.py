@@ -37,6 +37,7 @@ def create_task(
         max_items=min(payload.max_items, settings.competitor_max_items_per_run),
         retry_times=min(payload.retry_times, settings.competitor_max_retries),
         use_playwright=payload.use_playwright,
+        crawl_engine=payload.crawl_engine,
     )
     db.add(entity)
     db.commit()

@@ -9,6 +9,7 @@ from app.core.security import get_current_user
 from app.db.session import get_db
 from app.models.competitor_task import DataAsset
 from app.schemas.competitor import DataAssetListResponse, DataAssetOut
+from app.services.object_storage import object_storage
 
 router = APIRouter()
 
@@ -30,16 +31,10 @@ async def upload_asset(
         raise HTTPException(status_code=400, detail=f"文件超过 {settings.database_upload_max_mb}MB 限制")
 
     suffix = Path(file.filename or "").suffix
-    base_path = Path(settings.media_root).resolve()
     today = datetime.now().strftime("%Y%m%d")
-    target_dir = base_path / "database" / category / today
-    target_dir.mkdir(parents=True, exist_ok=True)
     target_name = f"{category}_{datetime.now().strftime('%H%M%S%f')}{suffix}"
-    target = target_dir / target_name
-    target.write_bytes(content)
-
-    relative = target.relative_to(base_path).as_posix()
-    file_url = f"{settings.media_base_url.rstrip('/')}/{relative}"
+    object_key = f"database/{category}/{today}/{target_name}"
+    file_url = object_storage.save_bytes(object_key=object_key, content=content, content_type=file.content_type)
     entity = DataAsset(
         category=category,
         file_name=file.filename or target_name,

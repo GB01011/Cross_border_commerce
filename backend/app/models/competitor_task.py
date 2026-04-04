@@ -22,6 +22,7 @@ class CompetitorTask(Base):
     max_items: Mapped[int] = mapped_column(Integer, default=50)
     retry_times: Mapped[int] = mapped_column(Integer, default=2)
     use_playwright: Mapped[bool] = mapped_column(Boolean, default=False)
+    crawl_engine: Mapped[str] = mapped_column(String(24), default="scrapy")
 
     is_running: Mapped[bool] = mapped_column(Boolean, default=False)
     scheduler_enabled: Mapped[bool] = mapped_column(Boolean, default=False)

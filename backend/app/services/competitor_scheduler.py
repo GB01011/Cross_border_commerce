@@ -10,6 +10,7 @@ from app.db.session import SessionLocal
 from app.models.competitor_task import CompetitorTask, CompetitorTaskRun
 from app.services.amazon_adapter import amazon_adapter
 from app.services.mongo_store import mongo_store
+from app.services.scrapy_adapter import scrapy_adapter
 
 
 class CompetitorScheduler:
@@ -92,21 +93,45 @@ class CompetitorScheduler:
             db.commit()
             db.refresh(run)
 
-            items = amazon_adapter.crawl(
-                asin_inputs=task.asin_inputs or [],
-                link_inputs=task.link_inputs or [],
-                keyword_inputs=task.keyword_inputs or [],
-                max_items=task.max_items,
-                retry_times=task.retry_times,
-                use_playwright=task.use_playwright,
-            )
+            engine = (task.crawl_engine or "adapter").lower()
+            used_engine = engine
+            fallback_reason = ""
+            if engine == "scrapy":
+                try:
+                    items = scrapy_adapter.crawl(
+                        asin_inputs=task.asin_inputs or [],
+                        link_inputs=task.link_inputs or [],
+                        keyword_inputs=task.keyword_inputs or [],
+                        max_items=task.max_items,
+                        retry_times=task.retry_times,
+                    )
+                except Exception as exc:
+                    used_engine = "adapter"
+                    fallback_reason = f"; scrapy fallback: {exc}"
+                    items = amazon_adapter.crawl(
+                        asin_inputs=task.asin_inputs or [],
+                        link_inputs=task.link_inputs or [],
+                        keyword_inputs=task.keyword_inputs or [],
+                        max_items=task.max_items,
+                        retry_times=task.retry_times,
+                        use_playwright=task.use_playwright,
+                    )
+            else:
+                items = amazon_adapter.crawl(
+                    asin_inputs=task.asin_inputs or [],
+                    link_inputs=task.link_inputs or [],
+                    keyword_inputs=task.keyword_inputs or [],
+                    max_items=task.max_items,
+                    retry_times=task.retry_times,
+                    use_playwright=task.use_playwright,
+                )
             mongo_store.save_snapshots(task.id, run.id, task.platform, items)
 
             run.status = "success"
             run.total_count = len(items)
             run.success_count = len(items)
             run.failed_count = 0
-            run.message = "抓取成功"
+            run.message = f"抓取成功(engine={used_engine}, count={len(items)}){fallback_reason}"
             run.ended_at = datetime.now(timezone.utc)
 
             task.status = "idle"

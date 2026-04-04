@@ -10,6 +10,7 @@ export interface CompetitorTaskPayload {
   max_items: number
   retry_times: number
   use_playwright: boolean
+  crawl_engine: 'scrapy' | 'adapter'
 }
 
 export interface CompetitorTaskItem extends CompetitorTaskPayload {

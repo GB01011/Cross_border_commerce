@@ -28,6 +28,7 @@ from app.models.rag_workspace import (
     RagMessage,
     RagSession,
 )
+from app.services.object_storage import object_storage
 
 
 def _now() -> datetime:
@@ -192,6 +193,7 @@ class RagService:
             scope_mode=scope_mode,
             selected_model=selected_model,
             status="active",
+            context_window=8,
             total_files=0,
         )
         db.add(entity)
@@ -557,6 +559,7 @@ class RagService:
         template_id: int | None = None,
         file_ids: list[int] | None = None,
         file_types: list[str] | None = None,
+        quote_message_ids: list[int] | None = None,
         progress_cb: Callable[[int, str], None] | None = None,
     ) -> tuple[str, list[dict], int, dict | None]:
         if session.status == "stopped":
@@ -633,13 +636,39 @@ class RagService:
 
         hybrid_context = self._build_hybrid_context(db) if session.scope_mode == "hybrid" else ""
         rag_context = "\n\n".join(context_blocks)
+        history_blocks: list[str] = []
+        if session.context_window > 0:
+            recent_messages = (
+                db.query(RagMessage)
+                .filter(RagMessage.session_id == session.id)
+                .order_by(RagMessage.id.desc())
+                .limit(session.context_window)
+                .all()
+            )
+            for msg in reversed(recent_messages):
+                role = "用户" if msg.role == "user" else "助手"
+                history_blocks.append(f"[{role}] {msg.content}")
+
+        quote_blocks: list[str] = []
+        q_ids = [int(x) for x in (quote_message_ids or []) if int(x) > 0]
+        if q_ids:
+            quoted = (
+                db.query(RagMessage)
+                .filter(RagMessage.session_id == session.id, RagMessage.id.in_(q_ids))
+                .order_by(RagMessage.id.asc())
+                .all()
+            )
+            for msg in quoted:
+                role = "用户" if msg.role == "user" else "助手"
+                quote_blocks.append(f"[引用#{msg.id}-{role}] {msg.content}")
+
         template_prompt = ""
         template_schema: dict[str, Any] | None = None
         if template_id:
             tpl = db.query(AnalysisTemplate).filter(AnalysisTemplate.id == template_id, AnalysisTemplate.enabled == 1).first()
             if tpl:
                 template_prompt = tpl.prompt_prefix.strip()
-            template_schema = tpl.output_schema
+                template_schema = tpl.output_schema
 
         if analysis_mode == "profit":
             profit_answer, trace_payload = self._build_profit_answer(db=db, session=session)
@@ -679,6 +708,8 @@ class RagService:
             f"结构模板:\n{self._schema_prompt(template_schema)}\n\n"
             f"【分析模式】\n{mode_prompt}\n\n"
             f"【用户问题】\n{question}\n\n"
+            f"【近期会话上下文】\n{'\\n'.join(history_blocks) if history_blocks else '无'}\n\n"
+            f"【显式引用消息】\n{'\\n'.join(quote_blocks) if quote_blocks else '无'}\n\n"
             f"【知识库检索片段】\n{rag_context}\n\n"
             f"【系统业务上下文】\n{hybrid_context}\n"
         )
@@ -730,6 +761,93 @@ class RagService:
             merged_trace["structured_output"] = structured_output
 
         return answer, citations, elapsed_ms, (merged_trace if merged_trace else None)
+
+    def branch_session(
+        self,
+        db: Session,
+        *,
+        session: RagSession,
+        source_message_id: int,
+        title: str | None,
+    ) -> RagSession:
+        source_msg = (
+            db.query(RagMessage)
+            .filter(RagMessage.session_id == session.id, RagMessage.id == source_message_id)
+            .first()
+        )
+        if not source_msg:
+            raise ValueError("Source message not found in current session")
+
+        new_session = RagSession(
+            title=_safe_title(title or f"{session.title}-分支"),
+            scope_mode=session.scope_mode,
+            selected_model=session.selected_model,
+            status="active",
+            parent_session_id=session.id,
+            context_window=session.context_window,
+            total_files=0,
+            profit_config_json=session.profit_config_json,
+            profit_config_source=session.profit_config_source,
+        )
+        db.add(new_session)
+        db.flush()
+
+        src_files = db.query(RagFile).filter(RagFile.session_id == session.id).all()
+        file_id_map: dict[int, int] = {}
+        for f in src_files:
+            cloned_file = RagFile(
+                session_id=new_session.id,
+                filename=f.filename,
+                file_type=f.file_type,
+                file_size=f.file_size,
+                status=f.status,
+                content_text=f.content_text,
+                metadata_json=f.metadata_json,
+            )
+            db.add(cloned_file)
+            db.flush()
+            file_id_map[f.id] = cloned_file.id
+
+        src_chunks = db.query(RagChunk).filter(RagChunk.session_id == session.id).all()
+        for c in src_chunks:
+            mapped_file_id = file_id_map.get(c.file_id)
+            if not mapped_file_id:
+                continue
+            db.add(
+                RagChunk(
+                    session_id=new_session.id,
+                    file_id=mapped_file_id,
+                    chunk_index=c.chunk_index,
+                    content=c.content,
+                    embedding=c.embedding,
+                )
+            )
+
+        src_messages = (
+            db.query(RagMessage)
+            .filter(RagMessage.session_id == session.id, RagMessage.id <= source_message_id)
+            .order_by(RagMessage.id.asc())
+            .all()
+        )
+        for m in src_messages:
+            db.add(
+                RagMessage(
+                    session_id=new_session.id,
+                    role=m.role,
+                    content=m.content,
+                    citations=m.citations,
+                    trace_payload=m.trace_payload,
+                    structured_output=m.structured_output,
+                    model_name=m.model_name,
+                    duration_ms=m.duration_ms,
+                )
+            )
+
+        new_session.total_files = len(src_files)
+        new_session.last_active_at = _now()
+        db.commit()
+        db.refresh(new_session)
+        return new_session
 
     @staticmethod
     def _analysis_mode_prompt(mode: str) -> str:
@@ -798,6 +916,7 @@ class RagService:
         template_id: int | None,
         file_ids: list[int],
         file_types: list[str],
+        quote_message_ids: list[int],
     ) -> RagAskTask:
         task = RagAskTask(
             session_id=session.id,
@@ -847,6 +966,7 @@ class RagService:
                         template_id=template_id,
                         file_ids=file_ids,
                         file_types=file_types,
+                        quote_message_ids=quote_message_ids,
                         progress_cb=progress_cb,
                     )
                     run_task.status = "success"
@@ -1036,13 +1156,11 @@ class RagService:
         if not last_answer:
             raise ValueError("暂无可导出的分析结果")
 
-        base_path = Path(settings.media_root).resolve()
-        target_dir = base_path / "rag_exports"
-        target_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
         if export_format == "excel":
-            target = target_dir / f"rag_report_{session.id}_{stamp}.xlsx"
+            file_name = f"rag_report_{session.id}_{stamp}.xlsx"
+            object_key = f"rag_exports/{file_name}"
             data = {
                 "session_id": [session.id],
                 "session_title": [session.title],
@@ -1050,13 +1168,20 @@ class RagService:
                 "answer": [last_answer.content],
                 "generated_at": [datetime.now().isoformat()],
             }
-            pd.DataFrame(data).to_excel(target, index=False)
+            stream = BytesIO()
+            pd.DataFrame(data).to_excel(stream, index=False)
+            return object_storage.save_bytes(
+                object_key=object_key,
+                content=stream.getvalue(),
+                content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
         elif export_format == "word":
             try:
                 from docx import Document
             except Exception as exc:
                 raise ValueError("word 导出需要 python-docx") from exc
-            target = target_dir / f"rag_report_{session.id}_{stamp}.docx"
+            file_name = f"rag_report_{session.id}_{stamp}.docx"
+            object_key = f"rag_exports/{file_name}"
             doc = Document()
             doc.add_heading("跨境电商分析报告", level=1)
             doc.add_paragraph(f"会话: {session.title}")
@@ -1070,12 +1195,15 @@ class RagService:
                     doc.add_paragraph(
                         f"{idx}. 文件={item.get('file_name')} 片段={item.get('chunk_index')} 相关度={item.get('score')}"
                     )
-            doc.save(target)
+            stream = BytesIO()
+            doc.save(stream)
+            return object_storage.save_bytes(
+                object_key=object_key,
+                content=stream.getvalue(),
+                content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
         else:
             raise ValueError("仅支持 excel 或 word")
-
-        relative = target.relative_to(base_path).as_posix()
-        return f"{settings.media_base_url.rstrip('/')}/{relative}"
 
 
 rag_service = RagService()

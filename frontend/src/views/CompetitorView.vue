@@ -11,6 +11,11 @@
       <el-table :data="tasks" border v-loading="loadingTasks">
         <el-table-column prop="name" label="任务名" min-width="160" />
         <el-table-column prop="platform" label="平台" width="100" />
+        <el-table-column label="引擎" width="110">
+          <template #default="{ row }">
+            <el-tag :type="row.crawl_engine === 'scrapy' ? 'success' : 'info'">{{ row.crawl_engine }}</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="输入概览" min-width="260">
           <template #default="{ row }">
             ASIN {{ row.asin_inputs?.length || 0 }} / 链接 {{ row.link_inputs?.length || 0 }} / 关键词
@@ -73,6 +78,14 @@
           />
         </el-form-item>
         <el-row :gutter="12">
+          <el-col :span="8">
+            <el-form-item label="抓取引擎">
+              <el-select v-model="form.crawl_engine" style="width: 100%">
+                <el-option label="Scrapy(主链路)" value="scrapy" />
+                <el-option label="Adapter(回退)" value="adapter" />
+              </el-select>
+            </el-form-item>
+          </el-col>
           <el-col :span="8">
             <el-form-item label="定时间隔">
               <el-input-number v-model="form.interval_minutes" :min="10" :step="10" style="width: 100%" />
@@ -150,6 +163,7 @@ const form = reactive<CompetitorTaskPayload>({
   max_items: 50,
   retry_times: 2,
   use_playwright: false,
+  crawl_engine: 'scrapy',
 })
 
 const asinText = ref('')

@@ -15,6 +15,8 @@ class RagSession(Base):
     scope_mode: Mapped[str] = mapped_column(String(20), default="files_only")
     selected_model: Mapped[str] = mapped_column(String(128))
     status: Mapped[str] = mapped_column(String(20), default="active")
+    parent_session_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    context_window: Mapped[int] = mapped_column(Integer, default=8)
     total_files: Mapped[int] = mapped_column(Integer, default=0)
     profit_config_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     profit_config_source: Mapped[str | None] = mapped_column(String(32), nullable=True)

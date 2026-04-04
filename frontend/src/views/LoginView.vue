@@ -40,6 +40,8 @@ async function onSubmit() {
   try {
     const { data } = await login(form)
     localStorage.setItem('cb_token', data.access_token)
+    localStorage.setItem('cb_user', data.username)
+    localStorage.setItem('cb_role', data.role)
     ElMessage.success('登录成功')
     router.push('/product')
   } catch (error: any) {

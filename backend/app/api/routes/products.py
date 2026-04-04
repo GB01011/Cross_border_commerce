@@ -30,6 +30,7 @@ from app.schemas.product import (
     StatusFilterType,
     UploadImageResponse,
 )
+from app.services.object_storage import object_storage
 
 router = APIRouter()
 
@@ -149,27 +150,22 @@ def _export_failed_rows(failed_rows: list[dict]) -> str | None:
     if not failed_rows:
         return None
 
-    base_path = Path(settings.media_root).resolve()
-    target_dir = base_path / "import_failures"
-    target_dir.mkdir(parents=True, exist_ok=True)
     name = f"failed_rows_{datetime.now().strftime('%Y%m%d_%H%M%S%f')}.csv"
-    target = target_dir / name
-
+    object_key = f"import_failures/{name}"
     headers = ["row_index", "error", "raw"]
-    with target.open("w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=headers)
-        writer.writeheader()
-        for row in failed_rows:
-            writer.writerow(
-                {
-                    "row_index": row.get("row_index"),
-                    "error": row.get("error"),
-                    "raw": json.dumps(row.get("raw"), ensure_ascii=False),
-                }
-            )
-
-    relative = target.relative_to(base_path).as_posix()
-    return f"{settings.media_base_url.rstrip('/')}/{relative}"
+    stream = StringIO()
+    writer = csv.DictWriter(stream, fieldnames=headers)
+    writer.writeheader()
+    for row in failed_rows:
+        writer.writerow(
+            {
+                "row_index": row.get("row_index"),
+                "error": row.get("error"),
+                "raw": json.dumps(row.get("raw"), ensure_ascii=False),
+            }
+        )
+    content = stream.getvalue().encode("utf-8-sig")
+    return object_storage.save_bytes(object_key=object_key, content=content, content_type="text/csv")
 
 
 @router.get("", response_model=ProductListResponse)
@@ -268,16 +264,10 @@ async def upload_image(
     if len(content) > max_size:
         raise HTTPException(status_code=400, detail=f"文件超过 {settings.upload_max_mb}MB 限制")
 
-    base_path = Path(settings.media_root).resolve()
     today = datetime.now().strftime("%Y%m%d")
     file_name = f"product_{today}_{datetime.now().strftime('%H%M%S%f')}{suffix}"
-    target_dir = base_path / "products" / today
-    target_dir.mkdir(parents=True, exist_ok=True)
-    target_path = target_dir / file_name
-    target_path.write_bytes(content)
-
-    relative = target_path.relative_to(base_path).as_posix()
-    file_url = f"{settings.media_base_url.rstrip('/')}/{relative}"
+    object_key = f"products/{today}/{file_name}"
+    file_url = object_storage.save_bytes(object_key=object_key, content=content, content_type=file.content_type)
     return UploadImageResponse(file_url=file_url)
 
 

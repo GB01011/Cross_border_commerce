@@ -2,18 +2,33 @@
   <el-card>
     <template #header>
       <div style="display: flex; justify-content: space-between; align-items: center">
-        <span>AI 文案中心（中英）</span>
-        <el-tag type="success">Ollama</el-tag>
+        <span>Agent 工作流（抓取→分析→生成→入库→展示）</span>
+        <div style="display: flex; gap: 8px">
+          <el-button @click="loadTasks">刷新任务</el-button>
+          <el-tag type="success">异步 + WS</el-tag>
+        </div>
       </div>
     </template>
 
     <el-form label-width="120px">
       <el-row :gutter="12">
         <el-col :span="8">
-          <el-form-item label="选择商品">
+          <el-form-item label="竞品任务">
+            <el-select v-model="form.competitorTaskId" filterable style="width: 100%" placeholder="选择竞品任务">
+              <el-option
+                v-for="item in competitorTasks"
+                :key="item.id"
+                :label="`#${item.id} ${item.name}`"
+                :value="item.id"
+              />
+            </el-select>
+          </el-form-item>
+        </el-col>
+        <el-col :span="8">
+          <el-form-item label="目标商品">
             <el-select v-model="form.productId" filterable style="width: 100%" placeholder="选择SKU">
               <el-option
-                v-for="item in productOptions"
+                v-for="item in products"
                 :key="item.id"
                 :label="`${item.sku_code} | ${item.title_zh}`"
                 :value="item.id"
@@ -23,87 +38,81 @@
         </el-col>
         <el-col :span="8">
           <el-form-item label="模型">
-            <el-select v-model="form.modelName" style="width: 100%" @change="onModelChange">
+            <el-select v-model="form.modelName" style="width: 100%">
               <el-option v-for="m in models" :key="m" :label="m" :value="m" />
             </el-select>
           </el-form-item>
         </el-col>
-        <el-col :span="8">
-          <el-form-item label="长度模式">
-            <el-radio-group v-model="form.lengthMode">
-              <el-radio-button label="short">简短版</el-radio-button>
-              <el-radio-button label="standard">标准版</el-radio-button>
-            </el-radio-group>
-          </el-form-item>
-        </el-col>
       </el-row>
 
-      <el-form-item label="目标字段">
-        <el-checkbox-group v-model="form.targetFields">
-          <el-checkbox label="title_zh_opt">中文标题优化</el-checkbox>
-          <el-checkbox label="title_en">英文标题</el-checkbox>
-          <el-checkbox label="bullet_points">五点卖点</el-checkbox>
-          <el-checkbox label="description">长描述</el-checkbox>
-          <el-checkbox label="seo_keywords">SEO关键词</el-checkbox>
-        </el-checkbox-group>
-      </el-form-item>
-
-      <el-form-item label="生成方式">
-        <el-radio-group v-model="mode">
-          <el-radio-button label="sync">同步快速生成</el-radio-button>
-          <el-radio-button label="async">异步任务生成</el-radio-button>
-        </el-radio-group>
-      </el-form-item>
-
-      <el-form-item>
-        <el-alert
-          :closable="false"
-          type="info"
-          show-icon
-          style="width: 100%"
-          :title="
-            mode === 'sync'
-              ? '同步模式：直接返回结果，适合短文本和快速测试。'
-              : '异步模式：后台执行并推送阶段日志，适合耗时任务；任务成功后可一键回填。'
-          "
+      <el-form-item label="分析问题">
+        <el-input
+          v-model="form.question"
+          placeholder="可选，留空将使用默认分析提示"
+          type="textarea"
+          :rows="3"
         />
       </el-form-item>
 
+      <el-form-item label="报告标题">
+        <el-input v-model="form.reportTitle" placeholder="可选，默认自动生成" />
+      </el-form-item>
+
+      <el-form-item label="报告分类">
+        <el-select v-model="form.reportCategory" style="width: 240px">
+          <el-option label="product_insight" value="product_insight" />
+          <el-option label="sales_ads" value="sales_ads" />
+          <el-option label="profit" value="profit" />
+          <el-option label="compliance" value="compliance" />
+        </el-select>
+      </el-form-item>
+
       <el-form-item>
-        <el-button type="primary" :loading="generating" @click="handleGenerate">开始生成</el-button>
-        <el-button v-if="mode === 'sync' && syncResult" type="success" @click="applySyncResult">一键回填商品字段</el-button>
-        <el-button v-if="mode === 'async' && currentTask?.status === 'success'" type="success" @click="applyAsyncResult">
-          一键回填商品字段
-        </el-button>
+        <el-button type="primary" :loading="creating" @click="createTask">创建异步任务</el-button>
       </el-form-item>
     </el-form>
 
-    <el-divider content-position="left">生成结果</el-divider>
-    <el-empty v-if="!syncResult && !currentTask" description="暂无生成结果" />
+    <el-divider content-position="left">任务列表</el-divider>
+    <el-table :data="tasks" border max-height="280" @row-click="selectTask">
+      <el-table-column prop="id" label="任务ID" width="90" />
+      <el-table-column prop="status" label="状态" width="100" />
+      <el-table-column prop="progress" label="进度" width="100" />
+      <el-table-column prop="competitor_task_id" label="竞品任务" width="120" />
+      <el-table-column prop="product_id" label="商品ID" width="100" />
+      <el-table-column prop="created_at" label="创建时间" min-width="180" />
+    </el-table>
 
-    <div v-if="syncResult">
-      <el-descriptions :column="1" border>
-        <el-descriptions-item label="中文标题优化">{{ syncResult.title_zh_opt || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="英文标题">{{ syncResult.title_en || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="五点卖点">{{ (syncResult.bullet_points || []).join('；') || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="长描述">{{ syncResult.description || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="SEO关键词">{{ (syncResult.seo_keywords || []).join(', ') || '-' }}</el-descriptions-item>
-      </el-descriptions>
-    </div>
+    <el-divider content-position="left">任务详情</el-divider>
+    <el-empty v-if="!currentTask" description="选择任务查看进度与结果" />
 
     <div v-if="currentTask">
-      <el-alert :type="currentTask.status === 'failed' ? 'error' : 'info'" :closable="false" show-icon>
-        任务 #{{ currentTask.id }} 状态：{{ currentTask.status }}
+      <el-alert :type="currentTask.status === 'failed' ? 'error' : 'info'" :closable="false" show-icon style="margin-bottom: 10px">
+        任务 #{{ currentTask.id }} 状态：{{ currentTask.status }}，进度：{{ currentTask.progress }}%
       </el-alert>
-      <el-descriptions v-if="currentTask.result_payload" :column="1" border style="margin-top: 12px">
-        <el-descriptions-item label="中文标题优化">{{ currentTask.result_payload.title_zh_opt || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="英文标题">{{ currentTask.result_payload.title_en || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="五点卖点">{{ (currentTask.result_payload.bullet_points || []).join('；') || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="长描述">{{ currentTask.result_payload.description || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="SEO关键词">{{ (currentTask.result_payload.seo_keywords || []).join(', ') || '-' }}</el-descriptions-item>
+
+      <el-progress :percentage="currentTask.progress || 0" :status="currentTask.status === 'failed' ? 'exception' : undefined" />
+
+      <el-descriptions v-if="currentTask.result_payload" :column="2" border style="margin-top: 12px">
+        <el-descriptions-item label="报告ID">{{ currentTask.result_payload.report_id ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item label="RAG会话ID">{{ currentTask.result_payload.rag_session_id ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item label="回填字段">
+          {{ (currentTask.result_payload.product_updated_fields || []).join(', ') || '-' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="降级告警">
+          {{ (currentTask.result_payload.warnings || []).length }} 条
+        </el-descriptions-item>
       </el-descriptions>
+
+      <el-alert
+        v-if="currentTask.result_payload?.warnings?.length"
+        type="warning"
+        :closable="false"
+        style="margin-top: 10px"
+        :title="`warnings: ${currentTask.result_payload.warnings.join(' | ')}`"
+      />
+
       <el-timeline style="margin-top: 16px">
-        <el-timeline-item v-for="(log, idx) in taskLogs" :key="idx" :timestamp="log.ts">
+        <el-timeline-item v-for="(log, idx) in (currentTask.stage_logs || [])" :key="idx" :timestamp="log.ts">
           [{{ log.stage }}] {{ log.message }}
         </el-timeline-item>
       </el-timeline>
@@ -112,157 +121,167 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
 import {
-  applyAITask,
-  generateAIAsync,
-  generateAISync,
+  createAgentWorkflowTask,
+  getAgentWorkflowTask,
+  listAgentWorkflowTasks,
+  type AgentWorkflowTask,
+} from '../api/agent_workflow'
+import {
   listAIModels,
-  selectAIModel,
-  type AIGenerateResult,
-  type AITask,
 } from '../api/ai'
-import { getProducts, updateProduct, type ProductItem } from '../api/products'
+import { listCompetitorTasks, type CompetitorTaskItem } from '../api/competitors'
+import { getProducts, type ProductItem } from '../api/products'
 
-const mode = ref<'sync' | 'async'>('sync')
-const generating = ref(false)
+const creating = ref(false)
 const models = ref<string[]>([])
-const productOptions = ref<ProductItem[]>([])
-const syncResult = ref<AIGenerateResult | null>(null)
-const currentTask = ref<AITask | null>(null)
-const taskLogs = ref<Array<{ ts: string; stage: string; message: string }>>([])
+const products = ref<ProductItem[]>([])
+const competitorTasks = ref<CompetitorTaskItem[]>([])
+const tasks = ref<AgentWorkflowTask[]>([])
+const currentTask = ref<AgentWorkflowTask | null>(null)
 
 const form = reactive({
+  competitorTaskId: 0,
   productId: 0,
   modelName: '',
-  lengthMode: 'standard' as 'short' | 'standard',
-  targetFields: ['title_zh_opt', 'title_en', 'bullet_points', 'description', 'seo_keywords'] as string[],
+  question: '',
+  reportTitle: '',
+  reportCategory: 'product_insight',
 })
 
 let ws: WebSocket | null = null
+let pollingTimer: number | null = null
 
-async function loadProducts() {
-  const { data } = await getProducts({ page: 1, size: 100, status: 'all' })
-  productOptions.value = data.items
-  if (data.items.length && !form.productId) {
-    form.productId = data.items[0].id
+async function loadBaseData() {
+  const [productResp, competitorResp] = await Promise.all([
+    getProducts({ page: 1, size: 100, status: 'all' }),
+    listCompetitorTasks(),
+  ])
+  products.value = productResp.data.items
+  competitorTasks.value = competitorResp.data.items
+
+  if (products.value.length && !form.productId) {
+    form.productId = products.value[0].id
   }
+  if (competitorTasks.value.length && !form.competitorTaskId) {
+    form.competitorTaskId = competitorTasks.value[0].id
+  }
+}
+
+async function loadTasks() {
+  const { data } = await listAgentWorkflowTasks()
+  tasks.value = data
 }
 
 async function loadModels() {
   const { data } = await listAIModels()
   models.value = data.models
-  form.modelName = data.selected_model
-}
-
-async function onModelChange(value: string) {
-  try {
-    await selectAIModel(value)
-  } catch {
-    ElMessage.warning('模型切换保存失败，但不会影响本次生成')
+  if (!form.modelName) {
+    form.modelName = data.selected_model
   }
 }
 
 function validateForm() {
+  if (!form.competitorTaskId) {
+    ElMessage.warning('请先选择竞品任务')
+    return false
+  }
   if (!form.productId) {
-    ElMessage.warning('请先选择商品')
+    ElMessage.warning('请先选择目标商品')
     return false
   }
   if (!form.modelName) {
     ElMessage.warning('请先选择模型')
     return false
   }
-  if (!form.targetFields.length) {
-    ElMessage.warning('请至少选择一个目标字段')
-    return false
-  }
   return true
 }
 
-async function handleGenerate() {
+async function createTask() {
   if (!validateForm()) return
-  generating.value = true
-  syncResult.value = null
-  currentTask.value = null
-  taskLogs.value = []
-
+  creating.value = true
   try {
-    if (mode.value === 'sync') {
-      const { data } = await generateAISync({
-        product_id: form.productId,
-        model_name: form.modelName,
-        language: 'zh-en',
-        length_mode: form.lengthMode,
-        target_fields: form.targetFields as any,
-      })
-      syncResult.value = data
-      ElMessage.success('同步生成完成')
-    } else {
-      const { data } = await generateAIAsync({
-        product_id: form.productId,
-        model_name: form.modelName,
-        language: 'zh-en',
-        length_mode: form.lengthMode,
-        target_fields: form.targetFields as any,
-      })
-      currentTask.value = data
-      openTaskWebSocket(data.id)
-      ElMessage.success(`已创建异步任务 #${data.id}`)
-    }
+    const { data } = await createAgentWorkflowTask({
+      competitor_task_id: form.competitorTaskId,
+      product_id: form.productId,
+      model_name: form.modelName,
+      question: form.question || undefined,
+      report_title: form.reportTitle || undefined,
+      report_category: form.reportCategory,
+    })
+    await loadTasks()
+    selectTask(data)
+    ElMessage.success(`任务 #${data.id} 已创建`)
   } catch (error: any) {
-    ElMessage.error(error?.response?.data?.detail || '生成失败')
+    ElMessage.error(error?.response?.data?.detail || '创建任务失败')
   } finally {
-    generating.value = false
+    creating.value = false
   }
 }
 
-function openTaskWebSocket(taskId: number) {
+function stopRealtime() {
   if (ws) {
     ws.close()
     ws = null
   }
-  const token = localStorage.getItem('cb_token')
-  if (!token) {
-    ElMessage.error('登录态失效，请重新登录')
-    return
+  if (pollingTimer) {
+    window.clearInterval(pollingTimer)
+    pollingTimer = null
   }
-  const url = `ws://127.0.0.1:8000/api/v1/ai/ws/tasks/${taskId}?token=${encodeURIComponent(token)}`
+}
+
+function selectTask(row: AgentWorkflowTask) {
+  currentTask.value = row
+  startRealtime(row.id)
+}
+
+function startRealtime(taskId: number) {
+  stopRealtime()
+  const token = localStorage.getItem('cb_token')
+  if (!token) return
+
+  const url = `ws://127.0.0.1:8000/api/v1/agent-workflow/ws/tasks/${taskId}?token=${encodeURIComponent(token)}`
   ws = new WebSocket(url)
   ws.onmessage = (event) => {
     const data = JSON.parse(event.data)
-    if (data.type === 'update') {
-      if (currentTask.value) {
-        currentTask.value.status = data.status
-        currentTask.value.result_payload = data.result
-        currentTask.value.error_message = data.error
+    if (data.type === 'update' && currentTask.value?.id === taskId) {
+      currentTask.value = {
+        ...currentTask.value,
+        status: data.status,
+        progress: data.progress,
+        stage_logs: data.logs,
+        result_payload: data.result,
+        error_message: data.error,
       }
-      taskLogs.value = data.logs || []
     }
   }
   ws.onclose = () => {
     ws = null
   }
-}
 
-async function applySyncResult() {
-  if (!syncResult.value || !form.productId) return
-  const payload: any = {}
-  if (syncResult.value.title_zh_opt) payload.title_zh = syncResult.value.title_zh_opt
-  if (syncResult.value.title_en) payload.title_en = syncResult.value.title_en
-  if (syncResult.value.description) payload.description = syncResult.value.description
-  await updateProduct(form.productId, payload)
-  ElMessage.success('回填成功')
-}
-
-async function applyAsyncResult() {
-  if (!currentTask.value) return
-  await applyAITask(currentTask.value.id)
-  ElMessage.success('回填成功')
+  // 轮询兜底，避免 WS 网络问题导致看不到进度。
+  pollingTimer = window.setInterval(async () => {
+    if (!currentTask.value || currentTask.value.id !== taskId) return
+    try {
+      const { data } = await getAgentWorkflowTask(taskId)
+      currentTask.value = data
+      if (['success', 'failed'].includes(data.status)) {
+        stopRealtime()
+      }
+    } catch {
+      // ignore
+    }
+  }, 2000)
 }
 
 onMounted(async () => {
-  await Promise.all([loadProducts(), loadModels()])
+  await Promise.all([loadBaseData(), loadModels(), loadTasks()])
+})
+
+onBeforeUnmount(() => {
+  stopRealtime()
 })
 </script>

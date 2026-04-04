@@ -11,6 +11,8 @@ from app.core.security import get_current_user
 from app.db.session import SessionLocal, get_db
 from app.models.rag_workspace import AnalysisTemplate, ComplianceRule, RagAskTask, RagFile, RagMessage, RagSession
 from app.schemas.rag import (
+        RagBranchRequest,
+        RagContextWindowRequest,
     AnalysisTemplateCreate,
     AnalysisTemplateOut,
     AnalysisTemplateUpdate,
@@ -131,6 +133,7 @@ def ask_question(
             template_id=payload.template_id,
             file_ids=payload.file_ids,
             file_types=payload.file_types,
+            quote_message_ids=payload.quote_message_ids,
         )
     except TimeoutError as exc:
         raise HTTPException(status_code=504, detail=str(exc)) from exc
@@ -169,6 +172,7 @@ def ask_question_async(
             template_id=payload.template_id,
             file_ids=payload.file_ids,
             file_types=payload.file_types,
+            quote_message_ids=payload.quote_message_ids,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -270,6 +274,43 @@ def rename_session(
     db.commit()
     db.refresh(session)
     return session
+
+
+@router.put("/sessions/{session_id}/context-window", response_model=RagSessionOut)
+def update_context_window(
+    session_id: int,
+    payload: RagContextWindowRequest,
+    db: Session = Depends(get_db),
+    _: str = Depends(get_current_user),
+) -> RagSessionOut:
+    session = db.query(RagSession).filter(RagSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    session.context_window = payload.context_window
+    db.commit()
+    db.refresh(session)
+    return session
+
+
+@router.post("/sessions/{session_id}/branch", response_model=RagSessionOut)
+def branch_session(
+    session_id: int,
+    payload: RagBranchRequest,
+    db: Session = Depends(get_db),
+    _: str = Depends(get_current_user),
+) -> RagSessionOut:
+    session = db.query(RagSession).filter(RagSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    try:
+        return rag_service.branch_session(
+            db,
+            session=session,
+            source_message_id=payload.source_message_id,
+            title=payload.title,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/stop", response_model=RagStopResponse)

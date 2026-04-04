@@ -16,6 +16,7 @@ class CompetitorTaskBase(BaseModel):
     max_items: int = Field(default=50, ge=1, le=50)
     retry_times: int = Field(default=2, ge=0, le=2)
     use_playwright: bool = False
+    crawl_engine: Literal["scrapy", "adapter"] = "scrapy"
 
     @field_validator("asin_inputs", "link_inputs", "keyword_inputs")
     @classmethod

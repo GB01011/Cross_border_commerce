@@ -11,6 +11,8 @@ export interface RagSession {
   scope_mode: 'files_only' | 'hybrid'
   selected_model: string
   status: string
+  parent_session_id?: number | null
+  context_window: number
   total_files: number
   profit_config_json?: { field_mapping: Record<string, string>; terms: Record<string, number> } | null
   profit_config_source?: string | null
@@ -125,6 +127,14 @@ export function deleteRagSession(sessionId: number) {
   return http.delete<{ session_id: number; status: string }>(`/rag/sessions/${sessionId}`)
 }
 
+export function updateRagContextWindow(sessionId: number, contextWindow: number) {
+  return http.put<RagSession>(`/rag/sessions/${sessionId}/context-window`, { context_window: contextWindow })
+}
+
+export function branchRagSession(sessionId: number, payload: { source_message_id: number; title?: string }) {
+  return http.post<RagSession>(`/rag/sessions/${sessionId}/branch`, payload)
+}
+
 export function listRagFiles(sessionId: number) {
   return http.get<RagFile[]>(`/rag/sessions/${sessionId}/files`)
 }
@@ -146,6 +156,7 @@ export function askRag(
     template_id?: number
     file_ids?: number[]
     file_types?: string[]
+    quote_message_ids?: number[]
   },
 ) {
   return http.post<{
@@ -167,6 +178,7 @@ export function askRagAsync(
     template_id?: number
     file_ids?: number[]
     file_types?: string[]
+    quote_message_ids?: number[]
   },
 ) {
   return http.post<RagAskTask>(`/rag/sessions/${sessionId}/ask-async`, payload)

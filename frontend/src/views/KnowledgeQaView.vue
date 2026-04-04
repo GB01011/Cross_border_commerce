@@ -46,6 +46,7 @@
             <el-button v-if="currentSessionId" @click="handleExport('excel')">导出Excel</el-button>
             <el-button v-if="currentSessionId" @click="handleExport('word')">导出Word</el-button>
             <el-button @click="templateCenterVisible = true">模板中心</el-button>
+            <el-button v-if="currentSessionId" @click="branchDialogVisible = true">分支会话</el-button>
             <el-button v-if="currentSessionId" @click="profitDialogVisible = true">利润配置</el-button>
             <el-button v-if="currentSessionId" type="warning" @click="handleStop">停止</el-button>
             <el-button v-if="currentSessionId" type="success" @click="handleRetry">重试</el-button>
@@ -81,7 +82,9 @@
 
         <div style="border: 1px solid #e5e7eb; border-radius: 8px; height: 350px; overflow: auto; padding: 12px; margin-bottom: 10px">
           <div v-for="msg in messages" :key="msg.id" style="margin-bottom: 12px">
-            <div style="font-size: 12px; color: #9ca3af; margin-bottom: 4px">{{ msg.role === 'user' ? '你' : 'AI' }}</div>
+            <div style="font-size: 12px; color: #9ca3af; margin-bottom: 4px">
+              #{{ msg.id }} | {{ msg.role === 'user' ? '你' : 'AI' }}
+            </div>
             <div style="white-space: pre-wrap; line-height: 1.6">{{ msg.content }}</div>
             <div v-if="msg.role === 'assistant' && msg.citations?.length" style="margin-top: 6px">
               <el-tag v-for="(c, idx) in msg.citations" :key="idx" size="small" style="margin-right: 6px; margin-bottom: 6px">
@@ -93,6 +96,9 @@
             </div>
             <div v-if="msg.role === 'assistant' && msg.structured_output" style="margin-top: 6px">
               <el-button size="small" type="success" @click="openTrace(msg.structured_output)">查看结构化输出</el-button>
+            </div>
+            <div v-if="msg.role === 'assistant'" style="margin-top: 6px">
+              <el-button size="small" type="primary" @click="createReportByMessage(msg.id)">沉淀为报告</el-button>
             </div>
           </div>
         </div>
@@ -121,6 +127,24 @@
                 <el-option label="PDF" value=".pdf" />
                 <el-option label="DOCX" value=".docx" />
                 <el-option label="TXT" value=".txt" />
+              </el-select>
+              <el-input-number v-model="contextWindow" :min="0" :max="30" style="width: 150px" @change="saveContextWindow" />
+              <el-select
+                v-model="quoteMessageIds"
+                multiple
+                clearable
+                filterable
+                collapse-tags
+                collapse-tags-tooltip
+                placeholder="引用当前会话消息"
+                style="width: 280px"
+              >
+                <el-option
+                  v-for="msg in messages"
+                  :key="msg.id"
+                  :label="`#${msg.id} ${msg.role === 'user' ? '你' : 'AI'}: ${msg.content.slice(0, 30)}`"
+                  :value="msg.id"
+                />
               </el-select>
             </div>
             <el-input
@@ -181,6 +205,21 @@
       <template #footer>
         <el-button @click="profitDialogVisible = false">取消</el-button>
         <el-button type="primary" @click="saveProfitConfigManual">保存配置</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="branchDialogVisible" title="创建分支会话" width="560px">
+      <el-form label-width="130px">
+        <el-form-item label="源消息ID">
+          <el-input-number v-model="branchForm.source_message_id" :min="1" :step="1" style="width: 220px" />
+        </el-form-item>
+        <el-form-item label="分支标题">
+          <el-input v-model="branchForm.title" placeholder="可选，默认自动生成" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="branchDialogVisible = false">取消</el-button>
+        <el-button type="primary" @click="createBranchSession">创建分支</el-button>
       </template>
     </el-dialog>
 
@@ -307,6 +346,7 @@ import { ElMessageBox } from 'element-plus'
 import {
   askRag,
   askRagAsync,
+  branchRagSession,
   createAnalysisTemplate,
   createComplianceRule,
   createRagSession,
@@ -326,6 +366,7 @@ import {
   saveProfitConfig,
   stopRagSession,
   stopRagAskTask,
+  updateRagContextWindow,
   updateAnalysisTemplate,
   updateComplianceRule,
   uploadProfitConfig,
@@ -337,6 +378,7 @@ import {
   type RagAskTask,
   type RagSession,
 } from '../api/rag'
+import { createReportFromMessage } from '../api/report'
 
 const sessions = ref<RagSession[]>([])
 const files = ref<RagFile[]>([])
@@ -353,12 +395,19 @@ const createDialogVisible = ref(false)
 const profitDialogVisible = ref(false)
 const traceDialogVisible = ref(false)
 const traceText = ref('')
+const contextWindow = ref(8)
+const quoteMessageIds = ref<number[]>([])
 const templates = ref<AnalysisTemplate[]>([])
 const selectedTemplateId = ref<number | null>(null)
 const complianceRules = ref<ComplianceRule[]>([])
 const selectedFileTypes = ref<string[]>([])
 const runningTask = ref<RagAskTask | null>(null)
 const taskLogsVisible = ref(false)
+const branchDialogVisible = ref(false)
+const branchForm = reactive({
+  source_message_id: 1,
+  title: '',
+})
 const templateCenterVisible = ref(false)
 const templateForm = reactive({
   id: 0,
@@ -538,6 +587,8 @@ async function switchSession(sessionId: number) {
   const [{ data: f }, { data: m }] = await Promise.all([listRagFiles(sessionId), listRagMessages(sessionId)])
   files.value = f
   messages.value = m
+  const selected = sessions.value.find((item) => item.id === sessionId)
+  contextWindow.value = selected?.context_window ?? 8
   try {
     const { data } = await getProfitConfig(sessionId)
     profitConfig.field_mapping = { ...profitConfig.field_mapping, ...(data.config.field_mapping || {}) }
@@ -615,11 +666,14 @@ async function submitQuestion() {
   }
   asking.value = true
   try {
+    const quoteIds = quoteMessageIds.value.filter((n) => Number.isInteger(n) && n > 0)
+
     const payload = {
       question: question.value.trim(),
       analysis_mode: analysisMode.value,
       template_id: selectedTemplateId.value || undefined,
       file_types: selectedFileTypes.value,
+      quote_message_ids: quoteIds,
     }
     if (askMode.value === 'sync') {
       await askRag(currentSessionId.value, payload)
@@ -717,6 +771,33 @@ async function handleRetry() {
   await loadSessions()
 }
 
+async function saveContextWindow() {
+  if (!currentSessionId.value) return
+  try {
+    await updateRagContextWindow(currentSessionId.value, contextWindow.value)
+    await loadSessions()
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.detail || '保存上下文窗口失败')
+  }
+}
+
+async function createBranchSession() {
+  if (!currentSessionId.value) return
+  try {
+    const { data } = await branchRagSession(currentSessionId.value, {
+      source_message_id: branchForm.source_message_id,
+      title: branchForm.title || undefined,
+    })
+    branchDialogVisible.value = false
+    branchForm.title = ''
+    ElMessage.success('分支会话已创建')
+    await loadSessions()
+    await switchSession(data.id)
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.detail || '创建分支会话失败')
+  }
+}
+
 async function saveProfitConfigManual() {
   if (!currentSessionId.value) return
   try {
@@ -748,6 +829,21 @@ async function onProfitConfigFileChange(uploadFile: any) {
 function openTrace(payload: Record<string, any>) {
   traceText.value = JSON.stringify(payload, null, 2)
   traceDialogVisible.value = true
+}
+
+async function createReportByMessage(messageId: number) {
+  try {
+    await createReportFromMessage({ message_id: messageId, category: analysisMode.value })
+    ElMessage.success('已沉淀到报告中心')
+  } catch (error: any) {
+    const status = error?.response?.status
+    const detail = error?.response?.data?.detail || ''
+    if (status === 404 || String(detail).toLowerCase().includes('not found')) {
+      ElMessage.error('后端版本过旧或未重启，缺少报告接口，请切换到最新后端实例后重试')
+      return
+    }
+    ElMessage.error(detail || '沉淀报告失败')
+  }
 }
 
 Promise.all([loadModels(), loadSessions(), loadTemplates(), loadComplianceRules()])

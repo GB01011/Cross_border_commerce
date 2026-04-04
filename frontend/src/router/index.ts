@@ -5,9 +5,12 @@ import AgentView from '../views/AgentView.vue'
 import CompetitorView from '../views/CompetitorView.vue'
 import DatabaseView from '../views/DatabaseView.vue'
 import DashboardView from '../views/DashboardView.vue'
+import ImageSearchView from '../views/ImageSearchView.vue'
 import KnowledgeQaView from '../views/KnowledgeQaView.vue'
 import LoginView from '../views/LoginView.vue'
 import ProductView from '../views/ProductView.vue'
+import QualityPanelView from '../views/QualityPanelView.vue'
+import ReportCenterView from '../views/ReportCenterView.vue'
 import SettingsView from '../views/SettingsView.vue'
 
 const router = createRouter({
@@ -51,6 +54,21 @@ const router = createRouter({
           path: 'agent',
           name: 'agent',
           component: AgentView,
+        },
+        {
+          path: 'image-search',
+          name: 'image-search',
+          component: ImageSearchView,
+        },
+        {
+          path: 'reports',
+          name: 'reports',
+          component: ReportCenterView,
+        },
+        {
+          path: 'quality',
+          name: 'quality',
+          component: QualityPanelView,
         },
         {
           path: 'settings',
